@@ -17,6 +17,38 @@ using System.Threading;
 using System.Windows.Forms;
 
 namespace StickerSheet {
+    // Size only the off-screen preview. On hosted desktops Form.Size is
+    // otherwise capped at the runner's 1024 x 768 display plus its borders.
+    internal sealed class CaptureWindow : NativeWindow {
+        [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError=true)]
+        static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
+        readonly Size target;
+        CaptureWindow(Size size){target=size;}
+        protected override void WndProc(ref Message m) {
+            base.WndProc(ref m);
+            if(m.Msg==0x24 && m.LParam!=IntPtr.Zero) {
+                System.Runtime.InteropServices.Marshal.WriteInt32(m.LParam,32,Math.Max(1920,target.Width));
+                System.Runtime.InteropServices.Marshal.WriteInt32(m.LParam,36,Math.Max(1080,target.Height));
+            }
+        }
+        internal static void SizePreview(Form form,int width,int height) {
+            form.MinimumSize=Size.Empty;
+            form.AutoScrollMinSize=Size.Empty;
+            form.AutoScroll=false;
+            var target=new Size(width,height);
+            var sizing=new CaptureWindow(target);
+            sizing.AssignHandle(form.Handle);
+            try {
+                form.ClientSize=target;
+                if (!SetWindowPos(form.Handle,IntPtr.Zero,0,0,width,height,0x0016))
+                    throw new System.ComponentModel.Win32Exception();
+                Application.DoEvents();
+                form.PerformLayout();
+                Console.WriteLine("Window: "+form.Size+" client: "+form.ClientSize);
+            } finally {sizing.ReleaseHandle();}
+        }
+    }
+
     internal static class MessageBox {
         internal static DialogResult Show(params object[] items) {
             throw new Exception("Unexpected prompt. " + String.Join(" ", items.OfType<string>()));
@@ -90,10 +122,6 @@ namespace StickerSheet {
         protected override bool ShowWithoutActivation {get{return true;}}
         void RenderSample(string sheetPath, string output) {
             FormBorderStyle=FormBorderStyle.None;
-            TopLevel=false;
-            var holder=new Panel{Size=new Size(1400,900)};
-            holder.CreateControl();
-            holder.Controls.Add(this);
             ClientSize=new Size(1136,800);
             typeof(Control).GetMethod("CreateControl",BindingFlags.Instance|BindingFlags.NonPublic,
                 null,new[]{typeof(bool)},null).Invoke(this,new object[]{true});
@@ -103,17 +131,15 @@ namespace StickerSheet {
                 throw new Exception("No preview or missing cut paths for the selected artwork.");
             loadedTool.Text="Carriage 1   \u00b7   AutoBlade";
             StartPosition=FormStartPosition.Manual;
-            Location=Point.Empty;
+            Location=new Point(-30000,-30000);
             ShowInTaskbar=false;
-
+            Opacity=0;
             // Show offscreen so system combo boxes draw their selection text.
             CallQueue.Invoke(()=>Show());
             Application.DoEvents();
             PerformLayout();
             loadedTool.Text="Carriage 1   \u00b7   AutoBlade";
-            AutoScroll=false; AutoScrollMinSize=Size.Empty;
-            MinimumSize=Size.Empty; MaximumSize=new Size(1400,900);
-            ClientSize=new Size(1136,800);
+            CaptureWindow.SizePreview(this,1136,800);
             PerformLayout();
             canvas.Fit();
             using(var b=new Bitmap(Width,Height,PixelFormat.Format24bppRgb)) {
