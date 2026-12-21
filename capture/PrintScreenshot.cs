@@ -109,7 +109,7 @@ namespace StickerSheet {
             try {
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                WindowsFormsSynchronizationContext.AutoInstall=false;
+                WindowsFormsSynchronizationContext.AutoInstall=true;
                 string input=Path.GetFullPath(args.Length>0?args[0]:"birdsatthepark.studio3");
                 string output=Path.GetFullPath(args.Length>1?args[1]:"print-and-cut.png");
                 if(!File.Exists(input))throw new FileNotFoundException("No sheet.", input);
@@ -121,6 +121,8 @@ namespace StickerSheet {
         }
         protected override bool ShowWithoutActivation {get{return true;}}
         void RenderSample(string sheetPath, string output) {
+            // The sample device is simulated. Leave the hardware poller inactive.
+            toolQueued=true;
             FormBorderStyle=FormBorderStyle.None;
             ClientSize=new Size(1136,800);
             typeof(Control).GetMethod("CreateControl",BindingFlags.Instance|BindingFlags.NonPublic,
@@ -141,13 +143,16 @@ namespace StickerSheet {
             loadedTool.Text="Carriage 1   \u00b7   AutoBlade";
             CaptureWindow.SizePreview(this,1136,800);
             PerformLayout();
+            toolTimer.Stop();
+            deviceRefresh.Stop();
+            if (readingTool!=null) throw new InvalidOperationException("Unexpected device poll");
             canvas.Fit();
             using(var b=new Bitmap(Width,Height,PixelFormat.Format24bppRgb)) {
                 DrawToBitmap(b,new Rectangle(Point.Empty,b.Size));
                 b.Save(output,ImageFormat.Png);
             }
             Console.WriteLine("Saved {0} at {1}x{2} with {3} stickers",output,Width,Height,active.copies);
-            foreach(var page in pages)page.Release();
+            Close();
         }
     }
 }

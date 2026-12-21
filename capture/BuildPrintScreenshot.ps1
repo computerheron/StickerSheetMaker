@@ -40,5 +40,5 @@ try {
     if($LASTEXITCODE){throw "Screenshot compilation failed"}
     Set-Location -LiteralPath $appRoot
     & $exe $inputFile $outputFile
-    if($LASTEXITCODE -or !(Test-Path -LiteralPath $outputFile)){throw 'Screenshot failed'}
+    if($LASTEXITCODE -or !(Test-Path -LiteralPath $outputFile)){throw "Print and Cut preview failed ($LASTEXITCODE)"}
 } finally { Pop-Location }
