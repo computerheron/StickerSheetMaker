@@ -1,5 +1,7 @@
 # Sticker Sheet Maker
 
+**[Download for Windows 10 and 11 (64-bit ZIP)](https://github.com/computerheron/StickerSheetMaker/releases/download/v0.9.14/StickerSheetMaker.zip)** · [Prerelease notes](https://github.com/computerheron/StickerSheetMaker/releases/tag/v0.9.14)
+
 Build sticker sheets from PNG or WebP artwork on Windows x64. Arrange copies, edit contour cuts, and place readable logos on the reverse. The companion app opens the resulting Silhouette Studio projects for print preview and USB cutting.
 
 **Prerelease** · Sheet Maker 0.9.14 · Print and Cut 0.8.2
@@ -8,7 +10,9 @@ Build sticker sheets from PNG or WebP artwork on Windows x64. Arrange copies, ed
 
 ## Use the Windows package
 
-Extract the entire Windows ZIP into a writable folder. Run **StickerSheetMaker.exe** and drop in artwork or open **Examples/Log_off2.png**. Both applications run offline with the packaged runtime. Keep the two executables, engine, runtime and Examples together.
+Extract the entire Windows ZIP into a writable folder. Run **StickerSheetMaker.exe** and drop in your artwork. To follow the screenshots, save [birdsatthepark.webp](Examples/birdsatthepark.webp?raw=true) and open it in Sheet Maker.
+
+Both applications run offline. Keep the two executables and the `engine`, `runtime` and `Examples` folders together.
 
 - [Quick start](QuickStart.txt) covers a first sheet.
 - [User guide](Readme.txt) covers registration, calibration, paper size, back artwork and device settings.
@@ -17,19 +21,19 @@ In **Edit → Sheet**, Delete removes selected copies with their backs. In **Edi
 
 ## Screenshots
 
-The bundled `Log_off2.png` example fits 16 stickers on a 12 × 12 inch sheet at the default 2.5-inch size.
+With **Overall size** set to **2.5 inches** and **Smoothness** at **100**, Sheet Maker fits 18 birds on a 12 × 12 inch sheet. The cut paths are exactly as generated.
 
-![Sticker Sheet Maker showing the sample artwork with red inner and blue outer cut lines beside the size and spacing controls](docs/screenshots/sheet-maker.webp)
+![Sticker Sheet Maker showing the bird sticker with red inner and blue outer cut lines beside the size and spacing controls](docs/screenshots/sheet-maker.webp)
 
-| Sticker · Refine the cut lines | Sheet · Arrange copies |
+| Sticker · Check the outlines | Sheet · Arrange copies |
 | --- | --- |
-| ![Close-up of the two outlines with brush and smoothing controls](docs/screenshots/sticker.webp) | ![Four rows of four stickers with one copy selected and its rotation handle visible](docs/screenshots/sheet.webp) |
+| ![Red and blue outlines around the bird’s feathers, beak and microphone at Smoothness 100](docs/screenshots/sticker.webp) | ![18 bird stickers arranged at different angles with one copy selected](docs/screenshots/sheet.webp) |
 
-| Back · Position logos and rear cuts | Print and Cut · Check the sheet and cut settings |
+| Back · Position a logo | Print and Cut · Check the sheet and cut settings |
 | --- | --- |
-| ![Reverse side of the sheet with a readable logo between two blue cut lines on each backing](docs/screenshots/back.webp) | ![Sheet preview with four registration marks and separate force, speed and pass settings for each cut](docs/screenshots/print-and-cut.webp) |
+| ![Back view showing a blue heron next to the words “sample logo” inside the sticker outline](docs/screenshots/back.webp) | ![Sheet preview with four registration marks and separate force, speed and pass settings for each cut](docs/screenshots/print-and-cut.webp) |
 
-The back view uses a sample logo. The printer and cutter shown in Print and Cut are simulated.
+The printer and cutter shown in Print and Cut are simulated.
 
 ## Build from source
 
@@ -72,7 +76,7 @@ You may redistribute and modify Sticker Sheet Maker, Sticker Print and Cut, and 
 
 ### Artwork
 
-The software license excludes the sample artwork in `Examples/Log_off2.png`. Rights remain with the respective creators or rights holders. The software license grants no permission to reuse that image.
+The software license excludes the sample artwork in `Examples/Log_off2.png` and `Examples/birdsatthepark.webp`, including its appearance in the screenshots. Rights remain with the respective creators or rights holders.
 
 ### Third-party software
 
