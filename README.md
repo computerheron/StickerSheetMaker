@@ -4,7 +4,7 @@ Build sticker sheets from PNG or WebP artwork on Windows x64. Arrange copies, ed
 
 **Prerelease** · Sheet Maker 0.9.14 · Print and Cut 0.8.2
 
-[GNU GPL v3.0 or later](#license)
+[Screenshots](#screenshots) · [GNU GPL v3.0 or later](#license)
 
 ## Use the Windows package
 
@@ -14,6 +14,22 @@ Extract the entire Windows ZIP into a writable folder. Run **StickerSheetMaker.e
 - [User guide](Readme.txt) covers registration, calibration, paper size, back artwork and device settings.
 
 In **Edit → Sheet**, Delete removes selected copies with their backs. In **Edit → Back**, Delete clears the highlighted logos or blue cut pairs while keeping the front artwork. Ctrl+Z restores the change. Choose **Apply** to keep it or **Cancel** to discard the draft.
+
+## Screenshots
+
+The bundled `Log_off2.png` example fits 16 stickers on a 12 × 12 inch sheet at the default 2.5-inch size.
+
+![Sticker Sheet Maker showing the sample artwork with red inner and blue outer cut lines beside the size and spacing controls](docs/screenshots/sheet-maker.webp)
+
+| Sticker · Refine the cut lines | Sheet · Arrange copies |
+| --- | --- |
+| ![Close-up of the two outlines with brush and smoothing controls](docs/screenshots/sticker.webp) | ![Four rows of four stickers with one copy selected and its rotation handle visible](docs/screenshots/sheet.webp) |
+
+| Back · Position logos and rear cuts | Print and Cut · Check the sheet and cut settings |
+| --- | --- |
+| ![Reverse side of the sheet with a readable logo between two blue cut lines on each backing](docs/screenshots/back.webp) | ![Sheet preview with four registration marks and separate force, speed and pass settings for each cut](docs/screenshots/print-and-cut.webp) |
+
+The back view uses a sample logo. The printer and cutter shown in Print and Cut are simulated.
 
 ## Build from source
 
