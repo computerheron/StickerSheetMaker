@@ -1,0 +1,11 @@
+* text=auto
+LICENSE text eol=lf
+*.ps1 text eol=crlf
+*.cs text eol=crlf
+*.rs text eol=lf
+*.py text eol=lf
+*.png binary
+*.ico binary
+*.studio3 binary
+
+Source/Packing/licenses/** -text -whitespace

@@ -1,0 +1,16 @@
+STICKER SHEET MAKER  |  QUICK START
+
+1. Extract the ZIP. Open StickerSheetMaker.exe and drop in a PNG or
+   WebP. Try Examples\Log_off2.png. Use + Add sticker for a mixed sheet.
+
+2. Choose your paper, registration marks and sticker size. Click
+   Preview sheet to check the layout and adjust copy counts.
+
+3. Choose Edit to adjust outlines or move stickers. For printed backs,
+   choose Rear Logos > Add logo. In Sheet or Back, Delete removes the
+   selection. Ctrl+Z undoes it. Click Apply to keep your changes.
+
+4. Save sheet creates a Studio file. Print and Cut opens a preview.
+   Check the paper, layers and blade settings before sending a job.
+
+See Readme.txt for setup, calibration and troubleshooting.

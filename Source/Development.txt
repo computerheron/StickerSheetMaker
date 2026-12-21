@@ -1,0 +1,557 @@
+STICKER SHEET MAKER  0.9.14  |  STICKER PRINT AND CUT  0.8.2
+BUILD AND IMPLEMENTATION
+
+Both programs are pre-release builds with independent version numbers.
+See the repository README.md for the Windows build and packaging commands.
+
+Build.ps1 compiles StickerSheetMaker.exe and StickerPrintAndCut.exe with
+the Windows x64 .NET Framework compiler. Close both before rebuilding.
+Keep both executables beside engine and runtime. The build regenerates
+missing icons with IconMaker.cs and PrintIconMaker.cs. Compile both apps
+with CameoUsb.cs. Sheet Maker reads the USB inventory only. Print and Cut
+owns the device connection for tool queries, registration and motion.
+
+Build.ps1 runs 64-bit Windows rustc (edition 2021, no extra crates)
+on Native.rs. Packing, Contour and Rear share engine\sticker_native.dll.
+Use -RustCompiler to specify rustc.exe or -UseBundledPacking for a UI-only
+build with the existing DLL. The release uses x86_64-pc-windows-gnu.
+Build in a separate destination if another worker has the DLL loaded.
+
+engine\rust_pack.py and rust_single.py pass contiguous NumPy data through
+a local C ABI. Each worker processes independent layout trials. The search
+joins all threads before returning, in input order for deterministic ties.
+Manual quantities and equal-fill priorities stay in mixed_pack.py. Actual
+outlines are checked independently before a new arrangement is accepted.
+The original search is retained if native loading fails.
+rust_pack.stats()
+records native search calls and peak workers within the current process.
+
+The contour DLL handles crossing detection, contour connectivity, distance
+bands, smoothing, cubic fitting and locating tight returns for trimming.
+The editor still draws its live drag preview in C#. The Python worker keeps
+image decoding and resampling, artwork joins, edit replay, final checks and
+project export. It can fall back to the reference code per operation when
+a DLL is unavailable or a numerical tie requires the original decision.
+rust_contour.stats() reports calls by operation and peak thread count.
+
+BACKS AND MANUAL SHEETS
+
+The worker returns a sheet_scene description with physical artwork
+dimensions, flattened contours, registration strokes and a thumbnail
+per design. Poses are clockwise in degrees around the artwork origin
+in millimetres. Manual poses are validated as supplied on export. A
+manual job disables filling so a saved pair uses the displayed layout.
+SheetScene converts to inches. The rear reflects positions, transforms
+the angle and draws with positive scale. RearNative fits the logo to
+the outer polygon, computes line intersections, checks gaps, samples the
+logo and clips repeated tiles in Rust. SheetScene draws red guides only
+on the preview, separately from its 300 dpi transparent logo layer.
+
+SheetScene.BaseFit caches the initial rectangle by design, logo and
+clearance at zero local rotation. The Default Edge Clearance setting
+controls the initial fit. Moving or turning artwork preserves
+its dimensions. The plus and minus buttons change LogoScale to adjust
+the longer side in inches, preserving the aspect ratio. LogoRotation,
+TileAngle and the back cut Rotation are separate. Green logo frames
+and blue cut endpoints are editor overlays and stay out of saved files.
+
+rear_export.py reads a local request JSON, writes a lossless actual-size
+PDF or a Studio project and can bind it to a front by SHA-256. Back cuts
+are independent open paths. The reader validates each path and checks
+the paper, front identity and integrity of the tagged native rear file.
+The companion keeps separate per-side controls in one tab. No physical
+job starts on open or on switching sides. Settings are stored at
+%LOCALAPPDATA%\StickerSheetMaker\Defaults.json. Individual logo and
+placement edits remain in memory until exported or discarded.
+
+The Python worker and generator live in the adjacent engine folder. A
+single worker starts with the app and reads UTF-8 JSON requests through a
+private pipe. Cancel stops the active worker. The next job starts a fresh
+one. Engine.cs manages the worker, cache keys and file publication.
+
+Selecting an image starts a single sticker preview. Main window settings
+refresh the active view automatically. Dragging a main window slider
+defers the refresh until release. Preview sheet switches to the full
+layout and Show sticker returns to the faster single sticker view.
+When the preview moves to the right of the log, FitWorkspace places
+both view buttons in the preview footer. Narrowing the window returns
+them to the Save sheet row.
+Save sheet writes one project per sheet. Open last opens the last saved
+project. Open in Studio prepares only the previewed sheet and launches
+it in Silhouette Studio. Print and Cut prepares the full selection for
+the companion. Both actions reuse matching, unchanged files saved in
+this session and build any missing sheets.
+
+Defaults and Reload ask for confirmation with No selected. Defaults
+resets settings while preserving edits and paths. Reload also restores
+the automatic output path, clears saved and session edits for the current
+image, and rebuilds its single preview from disk. In a batch without a
+preview, the first image is the target. Other images, source files and
+exported sheets are unchanged.
+
+PAPER AND REGISTRATION
+
+Sheet Maker passes paper ("12x12" or "letter") and registration ("5a",
+"classic" or "none") in Job JSON. The default sheet is 12 × 12 in. Letter is
+8.5 × 11 in, portrait. Paper size changes the layout, preview aspect,
+placement bounds, marks and guides. It preserves physical sticker size.
+Use the top left of the physical 12 × 12 in mat for both sizes. Letter
+leaves extra space on the mat at the right and bottom.
+
+Auto uses the USBPRINT inventory at startup, on activation, after a
+device change and before an estimate or batch. It prefers a connected
+CAMEO 5 Alpha over older devices. With no cutter it uses the Alpha's
+four L marks. Base CAMEO 3, 4 and 5 use the classic upper-left square
+and two L marks. Unsupported CAMEO 1 and 2 devices produce an error.
+A manual pattern in Sheet Maker overrides Auto for Studio export. The
+whole batch uses the same pattern. Defaults and Reload restore Auto.
+
+Print and Cut chooses the pattern for its selected cutter, with Alpha
+as the fallback. It updates the active proof after a model change and
+checks the pattern before printing or cutting. Other tabs refresh when
+activated. It leaves the original project unchanged. If switching devices
+changes the mark pattern, reprint before loading the sheet.
+
+REQUEST MODES
+
+live       QuantityQueue.cs batches repeated clicks by design while the
+           worker checks the layout. mixed_pack.pack_up_to adds copies of
+           the selected design or searches for the best fill with Max.
+           The worker sends positions, accepted counts and a lightweight
+           PNG, reusing cached shapes and artwork. Save sheet uses those
+           same positions. Print and Cut checks for free space first.
+
+layout     MixControls.cs stages new quantities in a private copy of the
+           selection. mixed.generate caches design outlines and checks
+           the requested counts with mixed_pack.pack before committing.
+           The sheet preview and export reuse those positions. Hard sort
+           searches both axes with multiple orders and rotated contours.
+           The checker measures physical spacing on transformed paths.
+           Paths carry independent trim settings in thousandths of an
+           inch. The thumbnail stores them in bitmap resource order.
+           Legacy projects use 25, and zero disables close-return trim.
+
+estimate   estimate.count samples a thumbnail, sketches joins and counts
+           possible placements on the selected page. It skips curve
+           fitting, smoothing, manual edits and file creation.
+           The desktop uses a cached verified count when available.
+
+sticker    quick.preview returns one PNG in memory. Its cache includes the
+           source identity, geometry settings, sticker cut flags and edits.
+           Paper, marks, gap, perimeter, dot and material changes reuse it.
+
+editor     quick.editor returns transparent artwork and sampled contours.
+           Each contour contains a color and base64-encoded little-endian
+           float32 XY pairs. The editor loads the latest redraw snapshot
+           and retrieves earlier history on demand. EditDialog.cs
+           requests a checked single preview before saving.
+
+redraw     quick.redraw returns validated contours after the requested
+           edits. The geometry matches the final project. The worker
+           replays the edits at the current dimensions.
+
+sheet      Equal Fill requests hard=true and balance=true, so the worker
+           compresses the current copies before balancing additions.
+           Preview sheet and Print and Cut request balance=true alone
+           to balance the final quantities. The
+           worker uses mixed_pack.pack_balanced for mixed and single jobs.
+           It fills from the least represented designs, compresses the
+           layout and tries each design for the remaining space. A single
+           design also gets the original nest and interlocked row search.
+           A full result can satisfy an exact save. A saved partial project
+           cannot satisfy a request for a balanced sheet. Regular single
+           jobs still use studio3.sticker_sheet. Both paths use the same
+           exporter and validator.
+           sheet_view draws a guide from the stored geometry and adds
+           simulated marks when enabled. The native project retains its
+           selected registration record. The full sheet cache key includes
+           paper, registration style, both profiles, gap, perimeter, dot and
+           all geometry settings. Save sheet publishes the project and the
+           optional PNG.
+
+COMPANION PREVIEW
+
+StickerPrintAndCut.exe opens Sheet Maker and supported external Studio
+projects from Sheet Maker, the + tab button or drag and drop. The proof
+uses the active sheet dimensions, original artwork and enabled guides.
+The red alignment dot is print only. Both available cut overlays start
+on and use carriage 1. Production printing omits the cut overlays.
+The companion has a separate icon built from PrintIconMaker.cs.
+
+Print settings uses the native Windows print dialog, with a per-printer
+copy of DEVMODEW including the driver-private fields, number of copies
+and collation. Apply saves the settings and closes without printing.
+Cancel leaves prior settings intact. Print saves the settings and starts
+the active sheet immediately, with no second confirmation or cut ink.
+The app stores encrypted profiles for the current Windows user under
+%LOCALAPPDATA%\StickerPrintAndCut\PrinterProfiles.dat. The app keeps
+printer preferences separate from the source project and Windows defaults.
+A different driver layout restores that driver's current defaults.
+Print sheet opens a separate review. Set matching paper, orientation
+and 100% scale in the driver. For both printing routes, PrintDialog.cs
+captures the active tab, digest, size, mark style, guides, printer and
+copies. Only the review allows optional one-job test colors.
+physical dimensions, resolution and margins before StartDocW. It uses one
+driver copy and writes one page per requested sheet. The page image comes
+from engine/print_page.py. Original PNG placement and guide geometry are
+rendered at 300 to 720 ppi, using an integer ratio to printer resolution.
+The preview file digest must match. A temporary top-down BGR file is
+converted into bottom-up GDI bands. Windows returns a job ID. The app
+does not automatically retry a partially spooled job.
+
+Normal prints have no cut ink. The test checkbox starts clear, adds
+only visible paths at about 0.11 mm stroke width, and is never stored.
+
+DIRECT CUTTING
+
+Main-window cuts require Start cut in the review. For the one-click test
+in Calibrate, see Registration correction below. Check cutter reads state.
+Scan marks registers and parks without sending paths. Jobs require a
+matching preview file hash, a ready device and successful registration
+on this sheet. Close Studio first to avoid competing USB reads. The app
+never retries an uncertain transfer. Stop sending cannot cancel motion
+already buffered.
+Use the model's machine controls to interrupt motion if needed.
+
+engine/cut_paths.py checks the native project and blade template, flattens
+vector contours and checks them again on the 0.05 mm cutter grid. Neither
+artwork nor the guides are traced. CutJob.cs validates the data and maps
+absolute coordinates to GP-GL in Y,X order relative to the top-left mark.
+Interior holes precede their enclosing contour. The optional perimeter
+uses the saved inner color and runs last.
+
+CameoUsb.cs uses Windows USBPRINT with overlapped I/O. Only supported
+base models are selected. CameoProtocol.cs verifies the model against
+firmware. Alpha uses TB124 with four corners. CAMEO 3, 4 and 5 use TB123
+with three. Both use the active page's mark span, arm length, stroke
+weight and position. Search starts 4 mm before the top-left mark along
+each axis. For the generated 10 mm inset this is (6,6) mm. Motion still
+uses the top-left mark as its origin.
+
+Preserve leading spaces in the replies. The Alpha scanner accepts four
+spaces followed by 0 for success. Four spaces followed by 1 reject a
+scan. Classic models also accept the corresponding single-space padded
+forms. Bare 0 means ready and bare 1 signals busy. Neither confirms a
+scan. On Alpha firmware 1.03, a bare 1 appeared about 3.9 seconds after
+TB124 and padded success about 26.2 seconds after the same request.
+
+Both Scan marks and cut jobs use the same reader. It checks for queued
+data before the request and waits up to 65 seconds for one result.
+While waiting, it can skip up to 32 unrelated frames (bare 0 or 1,
+empty separators or the identified firmware). It issues no polls or
+repeat search commands during that wait. A missing, rejected or
+unrecognized result blocks all paths. The app checks readiness again
+before cutting and reads the tool on models with identification.
+Both colors use carriage 1. The tool appears beside each cut title
+and below the cutter selector.
+The USB probe runs on selection, refresh and at one-minute intervals
+when this window is active and idle. A review waits for any prior read.
+No background probe runs during a review or cut.
+
+CAMEO 3 uses manual tool and depth setup. It skips the tool ID query.
+On CAMEO 4, 5 and 5 Alpha, numeric IDs are advisory, including empty or
+unknown holders. A malformed reply or interrupted connection stops
+transmission. Only an explicit AutoBlade depth request sends TF. This
+requires an AutoBlade report and depth 1 to 10.
+
+PrintControls.cs limits the displayed force to 33 on CAMEO 3 and 4 and
+speed to 10 on CAMEO 3. Other maxima are force 40 and speed 30. The tab
+retains the requested values across device changes. Review and cutting
+use the displayed values. CameoProtocol.cs checks the limits again
+before motion. The original project keeps the saved settings.
+
+SHEET MAKER LINE EDITING
+
+sheet_lines.py exposes the original red contours, blue contours and
+optional perimeter in the strict worker's path order. Holes precede their
+body. For sheets without inner contours, a supported artwork silhouette
+may be appended with no color. Each tab remembers edits against the file
+digest. Normal jobs use the original worker. Edited jobs revalidate the
+original file through cut_paths.extract, route the paths by assignment
+and compare every selected point to the preview before cutting. The
+optional test print uses the same assignments. Production ink is unchanged.
+Crosses use ten verified endpoint pairs from one layout. Selection and color
+filtering happen after verification and affect just the chosen position.
+
+studio_marks.py reads the enabled mark record, media dimensions, insets,
+arm and stroke. It produces page-relative preview geometry, physical
+print coordinates and cutter points on a 0.05 mm grid. Direct cutting
+needs enabled marks with at least 5 mm inset, arm length 5 to 25 mm,
+stroke 0.1 to 1 mm and adequate spacing. The visibility toggle cannot
+make an unsupported layout eligible.
+
+EXTERNAL STUDIO CUT LINES
+
+When a document differs from a Sheet Maker template, print_proof.read
+can request native Studio vectors and a preview. studio_lines.py checks
+the object table, nested transforms, editable and page geometry, and
+the active Simple or Line Send state. Enabled paths start red and ignored
+ones start blue. Unknown actions start unassigned. Compound paths split
+into separate rows. Alignment dots and registration marks are excluded.
+
+studio_assignment.py suggests colors from strict containment and size.
+Supported bitmap clips or transparent PNG alpha edges may supply missing
+inner contours. studio_artwork.py extracts only outside edges and caches
+repeated assets. studio_background.py applies transforms and clipping
+for supported embedded PNG and JPEG artwork. Verified placements print
+on 12 × 12 in or US Letter in either orientation. Keep Art on.
+Unsupported artwork should be printed in Studio. A saved thumbnail is
+only for viewing. Files over 96 MB use the bounded thumbnail reader.
+The import limit is 4096 paths and 200000 grid points. Unsupported
+projects can still open for viewing when a preview is available.
+
+Edit lines sits below the preview. Studio imports can also show
+Saved preview. In LineEditor.cs, dragging a box
+selects paths that touch or enter it. Ctrl toggles them, Shift adds them
+and Esc cancels the drag. The list supports Ctrl+click to toggle a row,
+Shift+click to select a range and Ctrl+Shift+click to add a range.
+
+LineEditor.cs holds pending changes and undo history in memory. After
+Apply, the tab remembers colors only for identical source bytes. Red,
+blue and unassigned are encoded as r, b and a dash, one per native row.
+The modal review freezes the selected visible paths. The --studio-lines
+worker reparses the source, checks registration and validates the grid
+geometry. StudioSelection verifies each returned point against the
+displayed path. CutJob validates the registration box and limits again.
+Open paths reverse on alternate passes. No closing chord is introduced.
+The driver rechecks the file digest just before starting. External
+Studio documents use the companion's carriage 1 defaults. Printing and
+cutting have separate eligibility checks. Verified artwork can print
+without editable paths. Supported registered paths can be cut from a
+matching Studio print even when native artwork cannot be rendered.
+
+REGISTRATION CORRECTION
+
+Calibrate chooses Examples/Registration-Check.studio3 for 12 × 12 in
+or Examples/Registration-Check-Letter.studio3 for US Letter. Each size
+keeps its own target and blue settings. Both sizes use the same saved
+correction for a given cutter.
+
+To regenerate the two calibration sheets, run the following command
+from the project root on Windows with the build dependencies installed.
+
+    .\.venv\Scripts\python.exe -B Source\make_registration_check.py
+
+Use --paper letter or --paper 12x12 to rebuild a single size. The tick pitch is
+1.375 mm on square stock and 0.94 mm on Letter. Each tick measures
+0.05 mm of cut error on either size. A vertical cut measures X and a
+horizontal cut measures Y. All five sets of scales print without the
+cross overlay or selection highlight.
+
+The five square-sheet crosses use 1388-step arms (138.8 mm across).
+Letter uses 943-step arms (94.3 mm across). Both leave room for
+corrections of up to 20 steps per axis. A complete legacy square
+layout with 635-step arms remains valid with the original print.
+
+Both cut settings cards stay visible on the main window. Only Calibrate
+contains Choose a cross. All five positions remain selectable, with no
+cut history or automatic advance. The dialog provides blue Force, Speed
+and Passes controls. In Calibrate, Cut blue starts the selected test
+cross immediately after automatic checks pass, without a second
+confirmation. It uses the cutter's saved correction and leaves the blade
+depth unchanged. Save a new correction before testing it. Cut red, Cut
+blue and Cut both on the main window still open the regular review.
+
+On the test sheet, Python and CutJob verify the five exact stroke
+pairs. Choose a cross selects one pair for a job. Each stroke ends with
+a lift at its actual endpoint. Repeated passes reverse direction. The
+ordinary closed contour path and the wait after each contour are unchanged.
+
+Registration.cs stores integer step offsets per USB device under
+%LOCALAPPDATA%\StickerPrintAndCut\Registration for this Windows user.
+Measured mode subtracts one X and Y reading from the previous shift.
+Direct entry replaces the total. The limit is 20 steps in each direction.
+The review reloads the offset and checks for changes before starting.
+The open dialog reads the saved value back, clears measured residuals
+and reports the correction sent after a successful test. CheckCrossPackets
+verifies every approach, draw and lift against the original target and
+saved offset before registration.
+Only the selected test cross moves in the preview. Registration
+marks, print data, scanner origin, parking and firmware stay fixed.
+CutJob translates validated coordinates. The perimeter can
+use a smaller shift if needed to stay in the registered box. The review
+reports that shift separately. Every outline must stay in the box and
+within the shifted perimeter, including on separate sends.
+
+CONTINUOUS CONTOUR TRANSMISSION
+
+CutJob prepares GP-GL commands in advance for each closed ring. One M
+positions the tool, D commands traverse all passes and one M lifts at
+the closed endpoint. A second distinct contour requires raised travel.
+The last draw and lift share a packet. Each transfer contains complete
+ETX-terminated commands and at most 500 bytes. The sender waits for
+each USB write to finish and checks cancellation between writes.
+It never inserts a delay, status query or lift at a packet boundary
+within a stroke. It waits for ready after each complete contour before
+starting another. The motion-write timeout accommodates USB backpressure.
+No transfer is retried after an uncertain result.
+
+The cutting timer starts after registration and ends before parking.
+The total timer includes setup, registration and parking. The progress
+readout advances per contour. Stop sending cancels outstanding writes
+but the cutter may finish a queued contour including its repeat passes.
+
+Previous physical validation used a CAMEO 5 Alpha, firmware 1.03, on a
+12 × 12 in electrostatic mat. It covered media state, a rejected edge
+scan, successful inset scans and cutting a flame sheet. Physical
+results on CAMEO 3, 4 and 5 remain unverified. The new Letter workflows
+have been checked offline. Verify registration and calibration on a
+disposable print before production.
+
+References
+https://silhouetteamerica.freshdesk.com/support/solutions/articles/35000276219-print-and-cut-troubleshooting
+https://media.silhouettedesignstore.com/media/CAMEO5A-UM-151.pdf
+https://github.com/fablabnbg/inkscape-silhouette/blob/main/silhouette/Graphtec.py
+https://github.com/fablabnbg/inkscape-silhouette/pull/408
+https://github.com/fablabnbg/inkscape-silhouette/pull/413
+https://craft.ing/artcraft/stencilcraft/source?path=docs/machine.md
+
+DIMENSIONS, CONTOURS AND EDITS
+
+On mixed sheets the editor's Working sticker dropdown loads the target
+before committing a switch. Yes checks and applies the outgoing design,
+including pending strokes and settings. No discards uncommitted edits.
+Cancel or a validation failure leaves the current editor session intact.
+Each new working sticker starts with its own settings and undo history.
+
+The desktop displays and accepts decimal inches. Inner outline defaults
+to 0.030 in, Outer outline to 0.025 in and Sheet gap to 0.050 in. Each
+outline ranges from 0.005 to 0.250 in with a 0.005 in step. The job JSON
+uses the same units as earlier releases. Each integer unit in inner,
+outer and gap represents 0.001 in. The defaults on the wire are 30, 25
+and 50 respectively. The size and join fields already use inches.
+
+Both the preview and full sheet use the same contour rules. Smoothness
+ranges from 0 to 100. The default 50 retains the original fit. Lower
+values tighten the fitting tolerance. Higher values smooth the sampled
+outline before fitting. refine.py replays edits in order and checks the
+resulting curves. Disabling a sticker color preserves the outline
+offsets. Disabling Cut perimeter omits the red perimeter path
+and retains the calibrated sheet bounds for placement. Disabling
+Alignment dot omits the print-only dot and releases the space reserved
+for it. Both flags leave the registration marks intact.
+
+Sheet Maker uses Red · Cut 1 for the inner contour and optional sheet
+perimeter, and Blue · Cut 2 for the outer contour. Print and Cut can
+reassign individual lines. Force, speed and passes default to 38 / 8 / 1
+for red and 16 / 8 / 1 for blue, subject to the device limits above.
+
+Each drag stores line, x, y, dx, dy and r. Saved operations keep the
+original internal identifiers so older edits stay on the same physical
+contours. The line tag 'blue' selects the inner curve, 'red' selects the
+outer curve and 'both' selects both. The desktop maps these identifiers
+to the current display colors when recording and replaying edits.
+
+The origin is the top left of the trimmed image and positive y points down.
+Position, displacement and brush radius use the longer artwork dimension
+as one unit. A drag projects onto the nearest segment of the selected
+curve. This keeps adjustments independent of node indices, screen pixels,
+sheet rotation and sticker size.
+
+Lock blue and Lock red protect individual curves during dragging.
+Both start unlocked. During a drag the editor checks
+the proposed shape, broadens the affected region when needed and limits
+unsafe movement. On release the worker checks the full geometry. Each
+new drag pairs the move with a redraw operation marked guard=true. The
+pair counts as one undo step. A guard preserves a compliant pull and
+repairs unsafe geometry. Histories predating guard operations remain
+compatible.
+
+When both colors are enabled and unlocked, dragging the red inner edge
+stores line='both' and follow=True on the move followed by the usual
+guard. Blue tracks the red shape during the drag. On release the engine
+rebuilds the outer curve from the edited inner curve at the applied
+outer spacing. A drag starting on blue moves both unlocked curves
+together. Earlier moves that omit follow retain their behavior.
+
+PAINT, REDRAW AND SMOOTH
+
+Include adds to the inner shape or fills an existing hole. Exclude
+removes material at the edge or creates an interior hole, even over
+printed pixels. Erase removes the parts of earlier Include and Exclude
+strokes under the brush. It reaches both pending and previously applied
+paint. The artwork stays unchanged. The outer cut follows the new shape.
+A hole can have a red cut alone if it is too small for a safe blue
+offset. Keep the sticker connected and protect the joins.
+
+Brush size is a diameter with a default of 0.200 in, a 0.010 in step
+and a usual minimum of 0.050 in. The diameter is capped at 20% of the
+current sticker width even for portrait artwork. This cap can reduce
+the default or minimum on narrow stickers. A saved stroke stores a mode
+('include', 'exclude' or 'erase'), a normalized radius r and a flat xy
+array of alternating x and y coordinates. The paint list preserves the
+order of the strokes so an eraser affects only earlier paint. Existing
+histories keep their original strokes. Undo and Redo work on individual
+pending strokes. Clear paint removes pending strokes.
+
+Redraw applies pending paint and eraser marks and rebuilds the edited
+areas. Changed outline spacings apply across the sticker. Smooth uses
+the Smoothness value to refit the entire sticker, including interior
+holes, and also applies any pending paint, erasures and spacing. Both
+operations can affect curves locked for dragging. Apply or X returns
+the applied values to the main window. Cancel leaves the original
+settings and edits intact.
+
+EditStore in EditStore.cs saves a JSON array per image in Edits beside the
+executable. The filename is derived from the full input path, byte length
+and UTC modification time. Copy Edits when updating an installation. Keep
+local adjustment files out of distribution archives.
+
+COMMAND LINE
+
+To create a project with the desktop defaults, choose a fresh filename
+and run this command from the application folder.
+
+    .\runtime\python.exe -B engine\studio3.py Examples\Log_off2.png New.studio3 --overall 2.5 --inner-in 0.030 --outer-in 0.025 --gap 0.050 --border remove
+
+Use --paper letter --registration classic for a portrait Letter sheet
+with three marks. The CLI defaults to --paper 12x12 --registration 5a.
+The same names and values work as studio3.sticker_sheet keyword
+arguments and in generation JSON. Inspection reads the saved layout.
+The legacy --size option measures artwork before offsets. The desktop
+uses overall_in. Use --help for other CLI options.
+
+The desktop, PNG and WebP command line, and studio3.sticker_sheet all
+use red inner and blue outer paths by default. For older workflows,
+use --legacy-blue-inner on the command line or pass red_kiss=False to
+studio3.sticker_sheet. The --red-kiss flag selects the current default.
+The API accepts blue_settings and red_settings as triples in force,
+speed, passes order. Pass draw_blue and draw_red for
+sticker cuts, draw_perimeter for the sheet cut and draw_dot for the printed
+dot. All four flags default to True. Pass smoothness as a number and edits
+as an ordered list of dictionaries. The desktop loads saved adjustments
+automatically. Direct Python callers supply their own list. For a
+rectangular sticker wider than it is tall, the following example pulls
+the red top edge upward, checks the drag on release and cuts a short
+slot inside the sticker. Choose coordinates that fit the artwork.
+
+    edits = [
+        dict(line='both', follow=True, x=.5, y=0, dx=0, dy=-.004, r=.08),
+        dict(line='both', redraw=True, guard=True),
+        dict(line='both', redraw=True, paint=[
+            dict(mode='exclude', r=.05, xy=[.44, .3, .56, .3]),
+        ]),
+    ]
+
+For a fresh runtime, build_runtime.py copies the required files from a
+Windows x64 CPython 3.12 installation with NumPy and Pillow into runtime
+at the project root. Use the versions in requirements-build.txt.
+
+TAB CONTROLS
+
+Right-click any sheet tab for Open in Studio, Open in Explorer, Reload Tab
+or Close Tab. Reload reads the saved cut profiles and keeps the current
+view preferences. Ctrl+R and F5 reload the selected tab. Use + or Ctrl+O
+to open a sheet. The alignment dot and registration marks can be toggled
+independently for each tab. Unchecking a guide omits it from both the
+preview and the print layer. The original .studio3 file stays unchanged.
+
+The layer controls share a row under the canvas. The print layer includes
+artwork and checked guides. Red and blue overlays control visibility
+and cut eligibility. Direct cutting requires Registration marks.
+Art affects preview visibility per tab. Hiding it leaves marks, dot and
+cut overlays independent and keeps native sheet artwork in the print.
+Imported Studio sheets with editable lines require Art on to print.
+The none registration mode disables both registration flags on all three
+native page records. Cutter selection leaves these sheets unmarked.
+Direct cutting and mark scanning remain unavailable without marks.
