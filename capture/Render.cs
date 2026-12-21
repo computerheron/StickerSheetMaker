@@ -52,9 +52,15 @@ namespace StickerSheet {
             FormBorderStyle=FormBorderStyle.None;
             StartPosition=FormStartPosition.Manual;
             Location=new Point(-16000,-16000);
-            Opacity=0; ShowInTaskbar=false;
+            ShowInTaskbar=false;
+            var surfaceHost=new Panel{ Size=new Size(1540,940) };
+            surfaceHost.CreateControl();
+            TopLevel=false;
+            surfaceHost.Controls.Add(this);
+            Location=Point.Empty;
             Show(); Application.DoEvents();
-            AutoScroll=false;
+            AutoScroll=false; AutoScrollMinSize=Size.Empty;
+            MinimumSize=Size.Empty; MaximumSize=new Size(1600,1000);
             ClientSize=new Size(1320,816);
             string src=Path.Combine("Examples","birdsatthepark.webp");
             smooth.Value=smooth.Maximum;
@@ -82,7 +88,7 @@ namespace StickerSheet {
             Console.WriteLine("Generated copies: "+front.info.copies);
             File.WriteAllBytes("birdsatthepark.studio3",front.project);
             var logo=new BackLogo("sample-logo.png",File.ReadAllBytes("sample-logo.png"));
-            using(var sample=new SheetScene(front,new BackPlan(new MakerSettings{BackCut=true}))) {
+            using(var sample=new SheetScene(front,new BackPlan(new MakerSettings{BackCut=false}))) {
                 foreach(var c in sample.Plan.Copies)c.Logo=logo;
                 using(var d=new EditDialog(job,frame,null)) {
                     ConfigureEditor(d,token);
@@ -93,6 +99,24 @@ namespace StickerSheet {
         }
     }
     internal sealed partial class LayoutEditor {
+        internal int ExampleIndex() {
+            int best=0;
+            double score=double.MaxValue;
+            for(int i=0;i<scene.Count;i++) {
+                if(Math.Abs(scene.RearAngle(i)%360)>0.01)continue;
+                var p=scene.Center(i);
+                double d=Math.Pow(p.X-6,2)+Math.Pow(p.Y-6,2);
+                if(d<score) {score=d;best=i;}
+            }
+            return best;
+        }
+        internal void Detail(float factor) {
+            FitView();
+            Zoom(factor,Midpoint());
+            var center=scene.Mirror(scene.Center(ExampleIndex()));
+            pan=SheetScene.Add(pan,SheetScene.Sub(Midpoint(),Pixel(center)));
+            ClampPan(); Redraw();
+        }
         internal void Highlight(int index) { SelectCopies(new[]{index}, Keys.None, false); }
     }
     internal sealed partial class EditDialog {
@@ -119,10 +143,14 @@ namespace StickerSheet {
                 view.Fit();
                 Gallery.Save(this,"sticker");
                 OpenPage(EditSide.Sheet);
-                layoutEditor.Highlight(Math.Min(plan.Copies.Length-1,5));
+                layoutEditor.Highlight(layoutEditor.ExampleIndex());
                 Gallery.Save(this,"sheet");
                 OpenPage(EditSide.Back);
                 Gallery.Save(this,"back");
+                layoutEditor.Detail(2.5f);
+                Gallery.Save(this,"back-medium");
+                layoutEditor.Detail(4f);
+                Gallery.Save(this,"back-detail");
                 Discard();
                 Gallery.Ready(()=>session.IsCompleted);
             }

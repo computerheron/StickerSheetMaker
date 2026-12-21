@@ -82,13 +82,18 @@ namespace StickerSheet {
                 string output=Path.GetFullPath(args.Length>1?args[1]:"print-and-cut.png");
                 if(!File.Exists(input))throw new FileNotFoundException("No sheet.", input);
                 Environment.CurrentDirectory=AppDomain.CurrentDomain.BaseDirectory;
-                using(var p=new ProofWindow(new string[0]))p.RenderSample(input,output);
+                var p=new ProofWindow(new string[0]);
+                p.RenderSample(input,output);
                 return 0;
             } catch(Exception ex) { Console.Error.WriteLine(ex);return 1; }
         }
         protected override bool ShowWithoutActivation {get{return true;}}
         void RenderSample(string sheetPath, string output) {
             FormBorderStyle=FormBorderStyle.None;
+            TopLevel=false;
+            var holder=new Panel{Size=new Size(1400,900)};
+            holder.CreateControl();
+            holder.Controls.Add(this);
             ClientSize=new Size(1136,800);
             typeof(Control).GetMethod("CreateControl",BindingFlags.Instance|BindingFlags.NonPublic,
                 null,new[]{typeof(bool)},null).Invoke(this,new object[]{true});
@@ -98,15 +103,16 @@ namespace StickerSheet {
                 throw new Exception("No preview or missing cut paths for the selected artwork.");
             loadedTool.Text="Carriage 1   \u00b7   AutoBlade";
             StartPosition=FormStartPosition.Manual;
-            Location=new Point(-30000,-30000);
+            Location=Point.Empty;
             ShowInTaskbar=false;
-            Opacity=0;
+
             // Show offscreen so system combo boxes draw their selection text.
             CallQueue.Invoke(()=>Show());
             Application.DoEvents();
             PerformLayout();
             loadedTool.Text="Carriage 1   \u00b7   AutoBlade";
-            AutoScroll=false;
+            AutoScroll=false; AutoScrollMinSize=Size.Empty;
+            MinimumSize=Size.Empty; MaximumSize=new Size(1400,900);
             ClientSize=new Size(1136,800);
             PerformLayout();
             canvas.Fit();
