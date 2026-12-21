@@ -1,0 +1,35 @@
+name: Capture README screenshots
+on:
+  push:
+    branches: [docs/windows-screenshots]
+permissions:
+  contents: read
+jobs:
+  screenshots:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and extract the published Windows package
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/computerheron/StickerSheetMaker/releases/download/v0.9.14/StickerSheetMaker.zip'
+          Invoke-WebRequest -Uri $url -OutFile package.zip
+          if ((Get-FileHash package.zip).Hash -ne '149192F69E1292271C4528DB07779BFF0CCE0D2C80E273D5AEE2A14E0253A45A') {
+            throw 'The Windows package does not match the prerelease.'
+          }
+          Expand-Archive -LiteralPath package.zip -DestinationPath release
+      - name: Render the Windows Forms previews
+        if: hashFiles('capture/Render.ps1') != ''
+        shell: pwsh
+        run: ./capture/Render.ps1
+      - name: Collect the screenshots
+        if: hashFiles('gallery/*.png') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: gallery
+          path: gallery/*.png
+          if-no-files-found: error
+          retention-days: 1
