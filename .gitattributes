@@ -8,4 +8,4 @@ LICENSE text eol=lf
 *.ico binary
 *.studio3 binary
 
-Source/Packing/licenses/** -text -whitespace
+Source/Packing/licenses/** -text -whitespace linguist-vendored
