@@ -23,7 +23,7 @@ try {
         if ($LASTEXITCODE -ne 0) {throw "Icon creation failed"}
     }
     $target = Join-Path $Destination 'StickerSheetMaker.exe'
-    & $compiler /nologo /codepage:65001 /platform:x64 /optimize+ /target:winexe /win32manifest:app.manifest /win32icon:Sticker.ico /r:System.Drawing.dll /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll "/out:$target" Main.cs MixControls.cs QuantityQueue.cs Actions.cs AutoPreview.cs Engine.cs Preview.cs PreviewFrame.cs WindowMotion.cs EditDialog.cs EditView.cs EditPainting.cs LiveOffset.cs DragGuard.cs EditorValues.cs EditStore.cs Presets.cs StudioLauncher.cs SheetDelivery.cs CameoUsb.cs Settings.cs EditHost.cs RearLayout.cs RearNative.cs RearActions.cs RearFiles.cs LayoutEditor.cs
+    & $compiler /nologo /codepage:65001 /platform:x64 /optimize+ /target:winexe /win32manifest:app.manifest /win32icon:Sticker.ico /r:System.Drawing.dll /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll "/out:$target" Main.cs MixControls.cs QuantityQueue.cs Actions.cs AutoPreview.cs Engine.cs Preview.cs PreviewFrame.cs WindowMotion.cs EditDialog.cs EditEdges.cs EditView.cs EditPainting.cs LiveOffset.cs DragGuard.cs EditorValues.cs EditStore.cs Presets.cs StudioLauncher.cs SheetDelivery.cs CameoUsb.cs Settings.cs EditHost.cs RearLayout.cs LogoText.cs RearNative.cs RearActions.cs RearFiles.cs LayoutEditor.cs SheetList.cs
     if ($LASTEXITCODE -ne 0) {throw "Application compiler failed"}
     if (!(Test-Path -LiteralPath 'PrintCut.ico')) {
         & $compiler /nologo /codepage:65001 /r:System.Drawing.dll /r:System.Core.dll /out:PrintIconMaker.exe PrintIconMaker.cs

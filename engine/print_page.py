@@ -120,7 +120,7 @@ def render(blob, dpi, marks=True, dot=True, red=False, blue=False, *, choices=No
         strokes = np.asarray(rear['strokes'])*scale if rear else proof._strokes(rec, scale, crosses)
         for points in strokes:
             view._stroke(pen, points, ink, width)
-    edge, dot_points = s._sheet_guides(draw_dot=dot and has_dot, paper=paper)
+    edge, dot_points = s._sheet_guides(dot and has_dot, paper, s.saved_dot_flip(doc, paper))
     edge_ink = proof.RED if inner_red else proof.BLUE
     if assigned is not None:
         for points, ink in assigned:

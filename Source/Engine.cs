@@ -21,7 +21,9 @@ namespace StickerSheet {
         public double[] xy {get;set;}
     }
     internal sealed class MoveEdit {
+        internal MoveEdit Copy() {return (MoveEdit)MemberwiseClone();}
         public PaintStroke[] paint {get;set;}
+        public PaintStroke brush {get;set;}
         public bool local {get;set;}
         public bool smooth {get;set;}
         public int? strength {get;set;}
@@ -40,6 +42,9 @@ namespace StickerSheet {
         public string xy {get;set;}
     }
     internal sealed class Job {
+        internal static readonly string[] EdgeModes={"none","background","shadow","shadow_border"};
+        internal static readonly string[] EdgeLabels={"None","Remove background","Remove drop shadow","Remove drop shadow+border"};
+        internal const string AggressionHelp="Increase to remove more background or denser shadows. Reduce to keep soft edges and fine details.";
         public string source { get; set; }
         public decimal size { get; set; }
         public int inner { get; set; }
@@ -61,6 +66,7 @@ namespace StickerSheet {
         public int gap { get; set; }
         public decimal join { get; set; }
         public string border { get; set; }
+        public int aggression {get;set;}
         public string paper {get;set;}
         public string registration {get;set;}
         public static string PageLabel(string page) {
@@ -76,7 +82,7 @@ namespace StickerSheet {
         public bool draw_dot {get;set;}
         public int smoothness {get;set;}
         public MoveEdit[] edits {get;set;}
-        public Job() {count=1;trim=25;paper="12x12";registration="5a";red_kiss=draw_blue=draw_red=draw_perimeter=draw_dot=true;smoothness=50;edits=new MoveEdit[0];blue=new[]{16,8,1};red=new[]{38,8,1};}
+        public Job() {count=1;trim=25;paper="12x12";registration="5a";red_kiss=draw_blue=draw_red=draw_perimeter=draw_dot=true;border="none";aggression=50;smoothness=100;edits=new MoveEdit[0];blue=new[]{16,8,1};red=new[]{38,8,1};}
 
         public Job Copy() { return (Job)MemberwiseClone(); }
         public static JavaScriptSerializer Serializer() {return new JavaScriptSerializer {MaxJsonLength=16*1024*1024};}
@@ -95,10 +101,11 @@ namespace StickerSheet {
             // Give the cache a fixed field order independent of the file format.
             var changes=edits==null?null:edits.Select(e=>new object[]{
                 e.line,e.x,e.y,e.dx,e.dy,e.r,e.follow,e.guard,e.redraw,e.local,e.smooth,e.strength,
-                e.paint==null?null:e.paint.Select(p=>new object[]{p.mode,p.r,p.xy}).ToArray()
+                e.paint==null?null:e.paint.Select(p=>new object[]{p.mode,p.r,p.xy}).ToArray(),
+                e.brush==null?null:new object[]{e.brush.mode,e.brush.r,e.brush.xy}
             }).ToArray();
             var sheet=stickerOnly?null:new object[]{gap,blue,red,draw_perimeter,draw_dot,paper,registration,manual?previous:null};
-            string spec=Serializer().Serialize(new object[]{source,size,inner,outer,join,border,trim,
+            string spec=Serializer().Serialize(new object[]{source,size,inner,outer,join,border,aggression,trim,
                 smoothness,red_kiss,draw_blue,draw_red,changes,sheet});
             return spec + "\n" + f.Length + "-" + f.LastWriteTimeUtc.Ticks;
         }
@@ -121,6 +128,7 @@ namespace StickerSheet {
         public string png {get;set;}
     }
     internal sealed class Report {
+        public int[] crop_px {get;set;}
         public SheetShape[] shapes {get;set;}
         public double[][] design_mm {get;set;}
         public double[] sheet_edge {get;set;}
@@ -176,19 +184,22 @@ namespace StickerSheet {
 
     internal static class Engine {
         public static string Root = AppDomain.CurrentDomain.BaseDirectory;
+        public const string ArtworkFilter="Sticker artwork (*.png, *.webp, *.jpg, *.jpeg)|*.png;*.webp;*.jpg;*.jpeg";
         public static bool IsInput(string name) {
             string ext = Path.GetExtension(name);
             return String.Equals(ext,".png",StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(ext,".jpg",StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(ext,".jpeg",StringComparison.OrdinalIgnoreCase) ||
                 String.Equals(ext,".webp",StringComparison.OrdinalIgnoreCase);
         }
         public static string[] Scan(string path) {
             if (!Directory.Exists(path)) {
-                if(!File.Exists(path) || !IsInput(path)) throw new IOException("Choose a PNG, WebP or folder of images.");
+                if(!File.Exists(path) || !IsInput(path)) throw new IOException("Choose a PNG, WebP or JPEG file, or a folder of images.");
                 return new [] { Path.GetFullPath(path) };
             }
             var all = Directory.GetFiles(Path.GetFullPath(path)).Where(p => IsInput(p) &&
                 !p.EndsWith("-Preview.png",StringComparison.OrdinalIgnoreCase)).OrderBy(p=>p).ToArray();
-            if (all.Length == 0) throw new IOException("No PNG or WebP artwork found in this folder.");
+            if (all.Length == 0) throw new IOException("No PNG, WebP or JPEG artwork found in this folder.");
             return all;
         }
         public static string Suggested(string source, string dir) {
@@ -288,7 +299,7 @@ namespace StickerSheet {
         }
 
         public static Result Run(Job job, string fingerprint, CancellationToken cancel, Action<string> step,
-                                 bool stickerOnly=false, string operation=null) {
+                                 bool stickerOnly=false, string operation=null, double[][] outlines=null) {
             string mode=operation??(stickerOnly?"sticker":"sheet");
             bool needsImage=mode=="sticker" || mode=="editor";
             string tmp=null;
@@ -299,7 +310,7 @@ namespace StickerSheet {
             try {
                 var json=new JavaScriptSerializer {MaxJsonLength=128*1024*1024};
                 if(mode=="sheet")job.shapes=true;
-                var request=new {job=job,mode=mode,directory=tmp};
+                var request=new {job=job,mode=mode,directory=tmp,outlines=outlines};
                 byte[] bytes=Encoding.UTF8.GetBytes(json.Serialize(request)+"\n");
                 Result result=new Result {key=fingerprint,design=job};
                 lock(sync) {

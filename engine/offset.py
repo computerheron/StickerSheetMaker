@@ -122,15 +122,22 @@ def follow(state, overall_mm, outer_mm):
     body = _ring(inner[0])
     if not s.outline_is_simple(body.p) or s._cut_contact(inner[0]) is not None:
         raise ValueError(f'The inner cut crosses or returns within {s.trim_thou()/1000:.3f} in. Shorten the drag.')
-    for i, hole in enumerate(inner[1:], 1):
-        if not s._safe_hole(hole, inner[0], inner[1:i]):
-            raise ValueError('An interior cut would be too narrow or too close to another cut.')
+    if not s._safe_holes(inner):
+        raise ValueError('An interior cut would be too narrow or too close to another cut.')
     family = _outside(inner[0], box*scale, outer_mm, body)
     outer = family[:1]
+    add_insets(inner, outer, outer_mm, body, family[1:])
+    return (width*scale, height*scale, inner, outer, links,
+            [corrected[0], True])
+
+
+def add_insets(inner, outer, outer_mm, body, pockets=(), first=1):
+    """Offset each hole toward its center using the same clearance as a drag."""
     boundaries = [body]+[_ring(loop) for loop in inner[1:]]
+    refs = {}
 
     def keep(nodes, parent=None):
-        if not s._safe_hole(nodes, outer[0], outer[1:]):
+        if not s._safe_hole(nodes, outer[0], outer[1:], refs=refs):
             return
         ring = _ring(nodes)
         if parent is None:
@@ -142,9 +149,9 @@ def follow(state, overall_mm, outer_mm):
                for ref in boundaries):
             outer.append(nodes)
 
-    for loop in family[1:]:
+    for loop in pockets:
         keep(loop)
-    for hole, parent in zip(inner[1:], boundaries[1:]):
+    for hole, parent in zip(inner[first:], boundaries[first:]):
         # The red hole remains even when there is insufficient space for
         # a second, smaller blue cut. Never substitute a coincident pass.
         before = len(outer)
@@ -168,5 +175,3 @@ def follow(state, overall_mm, outer_mm):
                 except ValueError:
                     continue
                 keep(candidate, parent)
-    return (width*scale, height*scale, inner, outer, links,
-            [corrected[0], True])

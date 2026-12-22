@@ -6,3 +6,5 @@ mod packing;
 mod contour;
 #[path = "Rear/lib.rs"]
 mod rear;
+#[path = "Edge.rs"]
+mod edge;

@@ -15,9 +15,11 @@ namespace StickerSheet {
         readonly Panel navigation=new Panel(), quantities=new Panel();
         Label designName,dimensionNote;
 
-        // null is the original single-design, automatic fill (or separate batch).
-        // With a fixed quantity, even one design uses exact-count placement.
+        // Until quantities are edited, a single input lives in the main controls.
+        // Folder and separate-sheet batches retain their automatic fill behavior.
         Job[] designs;
+        bool autoFillSingle;
+        bool AutomaticSheet {get{return designs==null && (autoFillSingle || Batch);}}
         int selected;
         double[][] poses;
         bool Mixed {get{return designs!=null && designs.Length>1;}}
@@ -59,13 +61,12 @@ namespace StickerSheet {
             foreach(Button b in new[]{fewer,quantity,more,maximum,equalFill})b.Anchor=TopRight;
             quantity.AccessibleName="Copies per page";fewer.AccessibleName="Decrease copies";more.AccessibleName="Increase copies";
             maximum.AccessibleName="Maximum copies of selected sticker";quantity.Font=strong;
-            Tip(estimate,"Estimate a single design's capacity, or verify the current sheet with fixed quantities.");
             RefreshMix();
         }
         void EnableMix(bool enabled) {
             bool can=InputText.Length>0 && !Batch;
             rearButton.Enabled=enabled;
-            addLogo.Enabled=enabled && rearVisible && current!=null && !pending;
+            addLogo.Enabled=addText.Enabled=enabled && rearVisible && current!=null && !pending;
             navigation.Enabled=removeSticker.Enabled=hardSort.Enabled=enabled && can;
             quantities.Enabled=can && (enabled || counting);
             quantity.Enabled=equalFill.Enabled=enabled;
@@ -107,7 +108,7 @@ namespace StickerSheet {
         void RefreshMix() {
             if(dimensionNote==null)return;
             bool mixed=Mixed,showCounts=sheetMode && !rearVisible && InputText.Length>0 && !Batch;
-            addLogo.Visible=rearVisible;
+            addLogo.Visible=addText.Visible=rearVisible;
             rearButton.Text=rearVisible?"Front sheet":"Rear Logos";
             tips.SetToolTip(edit,rearVisible?"Edit rear logos, alignment and back cuts.":sheetMode?
                 "Select, move and rotate stickers on this sheet.":"Edit the sticker or switch to Sheet or Back.");
@@ -116,13 +117,12 @@ namespace StickerSheet {
             int top=showCounts || (mixed && !sheetMode)?navigation.Bottom+5:navigation.Top+3;
             int bottom=status.Top-10;
             surface.SetBounds(surface.Left,top,surface.Width,Math.Max(1,bottom-top));
-            status.Width=(mixed || showCounts || rearVisible?hardSort.Left:edit.Left)-status.Left-5;
+            status.Width=Math.Max(1,(rearVisible?addLogo.Left:mixed || showCounts?hardSort.Left:edit.Left)-status.Left-5);
             if(mixed) {
                 designName.Text=(selected+1)+" / "+designs.Length+"   "+Path.GetFileName(designs[selected].source);
                 Tip(designName,designs[selected].source);
             }
             RefreshPicker();
-            estimate.Text=designs==null?"Estimate fit":"Check fit";
             input.ReadOnly=mixed;
             if(mixed) {
                 Tip(drawRed,"Red inner cut for this design. Force, speed and passes are shared by all red cuts.");
@@ -133,7 +133,7 @@ namespace StickerSheet {
 
         void ClearMix() {
             ForgetProject();
-            designs=null;selected=0;poses=null;
+            designs=null;selected=0;poses=null;autoFillSingle=false;
         }
         void UsePage(Job item) {
             item.paper=CurrentPaper;item.registration=CurrentRegistration;
@@ -146,7 +146,6 @@ namespace StickerSheet {
             try {
                 size.Value=item.size;inner.Thousandths=item.inner;outer.Thousandths=item.outer;
                 trim.Thousandths=item.trim;join.Value=item.join;smooth.Value=item.smoothness;
-                border.SelectedIndex=item.border=="remove"?0:1;
                 drawRed.Checked=item.draw_red;drawBlue.Checked=item.draw_blue;
             } finally {readingValues=reading;}
         }
@@ -164,7 +163,7 @@ namespace StickerSheet {
             list[selected]=ActiveDesign();
             foreach(Job item in list) {
                 UsePage(item);
-                item.edits=editStore.Get(item.source);
+                item.edits=editStore.Get(item.source,item.border,item.aggression);
             }
             return list;
         }
@@ -175,7 +174,8 @@ namespace StickerSheet {
             return sheet;
         }
         Job SheetJob(string source) {
-            if(designs==null)return RespectPlacement(NewJob(source));
+            if(AutomaticSheet)return RespectPlacement(NewJob(source));
+            if(designs==null)return RespectPlacement(Compose(new[]{NewJob(source)},poses,false));
             var job=Compose(Snapshot(),poses,false);
             // When paper or outlines change, only copies added by automatic
             // filling may be released. Exact trials never carry this hint.
@@ -203,6 +203,8 @@ namespace StickerSheet {
         }
         void SelectDesign(int index) {
             selected=index;
+            loadedEdge=designs[selected].border;
+            loadedAggression=designs[selected].aggression;
             editing=true;
             try {
                 input.Text=designs[selected].source;
@@ -241,16 +243,19 @@ namespace StickerSheet {
                 form.Shown+=delegate {value.Focus();value.Select(0,value.Text.Length);};
                 var answer=form.ShowDialog(this);
                 if(answer==DialogResult.OK)ChangeMix(null,false,(int)value.Value,0,false,false);
-                else if(answer==DialogResult.Retry && !Mixed) {
-                    designs=null;poses=null;selected=0;ReleaseLayout();RefreshMix();InvalidateResult();Write("Automatic fill restored.");
-                } else if(pending)ArmPreview(15);
+                else if(answer==DialogResult.Retry && !Mixed)EnableAutoFill();
+                else if(pending)ArmPreview(15);
             }
+        }
+        void EnableAutoFill() {
+            designs=null;poses=null;selected=0;autoFillSingle=true;
+            ReleaseLayout();RefreshMix();InvalidateResult();Write("Automatic fill enabled.");
         }
         void PickMore(object sender,EventArgs e) {
             if(Busy || Batch)return;
             previewDelay.Stop();
             using(var dlg=new OpenFileDialog{Title="Add stickers to this sheet",
-                Filter="Sticker artwork (*.png, *.webp)|*.png;*.webp",Multiselect=true}) {
+                Filter=Engine.ArtworkFilter,Multiselect=true}) {
                 if(File.Exists(InputText))dlg.InitialDirectory=Path.GetDirectoryName(Path.GetFullPath(InputText));
                 if(dlg.ShowDialog(this)==DialogResult.OK) {
                     if(InputText.Length==0)OpenArtwork(dlg.FileNames,false);
@@ -260,6 +265,7 @@ namespace StickerSheet {
         }
         void OpenArtwork(string[] paths,bool batchSelection) {
             if(paths==null || paths.Length==0)return;
+            paths=paths.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if(paths.Length==1 || batchSelection){SetInput(paths);return;}
             if(Busy && previewing) {
                 // An automatic preview can finish while a file dialog is open.
@@ -278,7 +284,7 @@ namespace StickerSheet {
 
         int AppendArtwork(List<Job> list,string raw,bool replace) {
             string file=Path.GetFullPath(raw);
-            if(!File.Exists(file) || !Engine.IsInput(file))throw new IOException("Choose PNG or WebP images.");
+            if(!File.Exists(file) || !Engine.IsInput(file))throw new IOException("Choose PNG, WebP or JPEG images.");
             int index=list.FindIndex(d=>String.Equals(d.source,file,StringComparison.OrdinalIgnoreCase));
             if(index>=0) {list[index].count++;list[index].beforeFill=null;return index;}
             // A new design needs a place even after the last preview filled
@@ -287,8 +293,9 @@ namespace StickerSheet {
                 d.count=d.beforeFill.Value;d.beforeFill=null;
             }
             var item=replace && list.Count==0?NewJob(file):DefaultJob(file);
+            item.border=EdgeForNewFiles;item.aggression=AggressionForNewFiles;
             UsePage(item);
-            item.edits=editStore.Get(file);
+            item.edits=editStore.Get(file,item.border,item.aggression);
             list.Add(item);
             return list.Count-1;
         }
@@ -305,13 +312,8 @@ namespace StickerSheet {
             });
             var test=await Task.Run(()=>Engine.Run(job,key,token,report.Report,false,withSheet?"sheet":"layout"),token);
             token.ThrowIfCancellationRequested();
-            if(job.stickers!=null && !job.balance) {
-                var rows=test.info.placements;
-                if(rows==null || rows.Length!=test.info.copies || rows.Length!=job.stickers.Sum(d=>d.count) ||
-                   rows.Any(p=>p==null || p.Length!=4) ||
-                   job.stickers.Where((d,i)=>rows.Count(p=>p[0]==i)!=d.count).Any())
-                    throw new InvalidDataException("The sheet did not contain the requested copies.");
-            }
+            if(job.stickers!=null && !job.balance && !PlacementCounts(test).SequenceEqual(job.stickers.Select(d=>d.count)))
+                throw new InvalidDataException("The sheet did not contain the requested copies.");
             return test;
         }
         // All changes are made to a private candidate. A failed pack, a
@@ -343,10 +345,13 @@ namespace StickerSheet {
                     int removed=index;
                     list.RemoveAt(index);
                     index=Math.Min(index,list.Count-1);
-                    if(prior!=null)prior=prior.Where(p=>p[0]!=removed).Select(p=>
-                        new[]{p[0]>removed?p[0]-1:p[0],p[1],p[2],p[3]}).ToArray();
+                    if(prior!=null)prior=prior.Where(p=>p[0]!=removed).Select(p=>{
+                        var row=(double[])p.Clone();
+                        if(row[0]>removed)row[0]--;
+                        return row;
+                    }).ToArray();
                 } else {
-                    if(designs==null && exact<0) {
+                    if(AutomaticSheet && exact<0) {
                         // Auto has no explicit quantity until the normal sheet
                         // has been packed. Start +/- from that actual count.
                         var first=list[0];

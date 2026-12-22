@@ -299,7 +299,7 @@ class _Reader:
                 if closed and len(nodes) == 4:
                     # Also protect a duplicated alignment dot whose ID changed.
                     box = s.bounds([(True, nodes)])
-                    if np.max(np.abs(np.asarray(box)-_DOT_BOUNDS)) < .02:
+                    if np.any(np.max(np.abs(self.dot_boxes-box), axis=1) < .02):
                         continue
                 # The stepped perimeter can be shortened for Letter or have
                 # three notches on classic pages. Keep it last in a cut job.
@@ -319,6 +319,7 @@ class _Reader:
         page_end = s.end(doc, page)
         dims = studio_preview._page_size(doc)
         self.mm = np.array(dims) * 25.4
+        self.dot_boxes = _dot_boxes(self.mm)
         layout, _ = studio_marks.layout(doc, *dims, registration)
         self.mark_box = None
         if layout['registered']:
@@ -339,7 +340,13 @@ class _Reader:
         return dict(lines=self.lines, line_note=' '.join(notes), studio_dot=dot, **layout)
 
 
-_DOT_BOUNDS = np.array([*_REFERENCE_DOT.min(axis=0), *_REFERENCE_DOT.max(axis=0)])
+def _dot_boxes(mm):
+    """Exclude duplicates in the front corner and both rear flip positions."""
+    lo, hi = _REFERENCE_DOT.min(axis=0), _REFERENCE_DOT.max(axis=0)
+    boxes = np.tile(np.r_[lo, hi], (3, 1))
+    for axis in (0, 1):
+        boxes[axis+1, axis::2] = mm[axis]-np.array([hi[axis], lo[axis]])
+    return boxes
 
 
 def read_lines(blob, *, registration=None):

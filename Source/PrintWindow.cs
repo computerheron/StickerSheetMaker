@@ -13,7 +13,7 @@ using System.Windows.Forms;
 [assembly:AssemblyTitle("Sticker Print and Cut")]
 [assembly:AssemblyDescription("Actual-size sheet printing and USB cutting for CAMEO 3, 4, 5 and 5 Alpha")]
 [assembly:AssemblyProduct("Sticker Print and Cut")]
-[assembly:AssemblyVersion("0.8.2.0")]
+[assembly:AssemblyVersion("0.8.4.0")]
 
 namespace StickerSheet {
     internal static class PrintProgram {
@@ -130,7 +130,7 @@ namespace StickerSheet {
             Font=new Font("Segoe UI",9.5f);
             AutoScaleDimensions=new SizeF(96f,96f);AutoScaleMode=AutoScaleMode.Dpi;
             ClientSize=new Size(1136,800);StartPosition=FormStartPosition.CenterScreen;
-            Text="Sticker Print and Cut 0.8.2";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            Text="Sticker Print and Cut 0.8.4";Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             BackColor=Color.FromArgb(240,244,248);ForeColor=Navy;AllowDrop=true;KeyPreview=true;
             Put(this,tabs,0,0,1136,40,Wide);
             tabs.OpenPage=Choose;

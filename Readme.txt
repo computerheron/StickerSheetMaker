@@ -1,4 +1,4 @@
-STICKER SHEET MAKER  0.9.14  |  STICKER PRINT AND CUT  0.8.2
+STICKER SHEET MAKER  0.9.17  |  STICKER PRINT AND CUT  0.8.4
 Windows 10 / 11  |  64-bit  |  Silhouette Studio
 Both programs are pre-release builds.
 
@@ -7,33 +7,56 @@ GET STARTED
 1. Extract the entire folder somewhere you can save files. Open
    StickerSheetMaker.exe. Keep StickerPrintAndCut.exe, engine and runtime
    beside it. Both programs work offline and include Python.
-2. Drop PNG or WebP artwork into the window or click Browse. Select
-   several images together to make one mixed sheet. Use + Add sticker
-   to add another design to the current sheet.
+2. Choose Edge Detection if needed, then drop in PNG, WebP or JPEG
+   artwork (.jpg or .jpeg) or click Browse. Select several files for a
+   mixed sheet. Use + Add sticker to add another design.
 3. Choose Paper and Registration marks in Input / Output. The preview
    shows one sticker and updates as you change settings or release a slider.
-4. Click Edit to adjust the outlines. Estimate fit gives a quick count in
-   the bottom log. Preview sheet shows the full layout and final count.
-   The sheet also updates automatically. Click Show sticker to switch back.
+4. Click Edit to adjust the outlines. Preview sheet starts with one copy
+   per file. Choose Max to fill the page with the selected design or
+   Equal Fill to add copies of all designs. Show sticker switches back.
 5. Click Save sheet to save the .studio3 project and an optional PNG
    guide. Open in Studio opens the current sheet in Silhouette Studio.
    Print and Cut opens the companion preview without sending a job.
 
 Try the editor with the sample artwork in Examples\Log_off2.png.
 
+EDGE DETECTION
+
+The main window sets Edge Detection and Aggression for incoming files.
+To adjust a loaded design, open Edit and choose Sticker. Change the
+mode or release the Aggression slider to see the updated artwork and
+cut lines. Undo steps back. Apply keeps the changes for all copies of
+that design. Your original image file stays untouched.
+
+  None                       Keep the image as supplied. This is the default.
+  Remove background          Clear everything outside the sticker edge.
+  Remove drop shadow         Clear the shadow and keep the sticker rim.
+  Remove drop shadow+border  Clear the shadow and the detected rim.
+
+Aggression starts at 50. Raise it toward 100 to pick up less distinct
+edges or remove denser shadows. Lower it toward 0 to keep fine details.
+Each pass looks for separate pieces and interior gaps, then smooths the
+cut lines using Smoothness. Check the preview for faint edges or very
+small openings. Tight gaps may have too little room for both cut lines.
+
 REAR LOGOS AND MANUAL PLACEMENT
 
-Choose Rear Logos next to Preview sheet. Choose Add logo beside Edit
-and select a still PNG, WebP, JPEG or BMP. Transparent margins are
-trimmed. Lettering stays readable. The default paper turn is left to
-right. For a top-to-bottom turn, choose Settings, Rear logos and editor,
-then Flip sheet. Apply the change to the current sheet if needed.
+Choose Rear Logos next to Preview sheet. Add logo accepts a still PNG,
+WebP, JPEG or BMP and trims transparent margins. Choose Add Text for
+up to three lines of text, alone or centered below an image. Use Add
+Text again to edit or remove the caption. Replacing the image keeps
+your text. Choose Edit, then Back to work on selected stickers.
 
-The back uses the front layout at actual paper size. Each logo starts
-centered inside its sticker. For deeply concave shapes, the program
-uses a point inside the outline. The thin red outlines are preview
-guides only. The red alignment dot prints independently. Turn it off
-if a flipped sticker sits under it near the upper left.
+The program finds a large clear area inside each sticker and fits the
+whole logo there. Changing the picture or caption resets the group's
+position, size and angle. The thin red outlines are preview guides only.
+
+Turn the paper left to right by default. For a top-to-bottom turn, use
+Settings > Rear logos and editor > Flip sheet. Apply the change to the
+current sheet if needed. Text stays readable. The rear alignment dot
+prints in the same physical corner as the front dot for either turn.
+Each side has its own dot switch. The dot is never cut.
 
 To set the initial fit, open Settings > Rear logos and editor.
 Default Edge Clearance starts at 0.050 in. Negative values allow the
@@ -52,11 +75,16 @@ to keep a printable copy before starting another project.
   Select     Click a sticker, drag from empty space or Ctrl+click to
              toggle copies. Shift+click selects the whole design.
              Ctrl+Shift adds a design. Sheet and Back share a selection.
+  Quantity   In Sheet, click a name to select every copy on the page.
+             Use + to fit another copy into open space. Select a resized
+             copy first to duplicate its size. Use minus to remove one.
   Move       Drag a selection or use arrows on the canvas. Shift+arrow
              nudges ten steps. The mouse wheel zooms and middle-drag pans.
+  Resize     Drag a square corner of the dotted box. The opposite corner
+             stays in place. Artwork and cuts scale together. A group
+             keeps its proportions. The size readout is in inches.
   Rotate     Drag the round handle in Sheet to turn the selection as a
              group. Right-drag turns copies about their own centers.
-             Sticker angle sets the same angle on each selected copy.
              The back follows. Apply checks perimeter and sticker gaps.
   Delete     On Sheet, remove the selected copies and their backs.
              On Back, delete the selected logos or blue cut pairs.
@@ -70,11 +98,11 @@ changes to sticker dimensions can rearrange the front. Use the Back
 view again to check your logos after changing the layout.
 
 In Back, logo and angle controls affect the selection or all copies
-when nothing is selected. The Logo size slider scales the initial fit
-from 5% to 300%. Click the percentage to return to 100%. The + and
-minus buttons change the longer side by the Logo size step in Settings
-and keep the proportions. Moving or rotating a logo keeps its size,
-so check the red guides for artwork extending past the sticker edge.
+when nothing is selected. The Logo size slider runs from 5% to 300%.
+The + button can go past 300%. Click the percentage to return to 100%.
+Each click of + or minus changes the size by five percentage points.
+Moving or rotating a logo keeps its size. Check the red guides for
+artwork extending past the sticker edge.
 
 Click a logo to see a green frame. Click a blue cut stroke to highlight
 the pair in blue with dots at the ends. Drag or use the arrow keys to
@@ -124,32 +152,27 @@ restores the shipped choices in the dialog.
 
 MIXING DESIGNS AND SETTING QUANTITIES
 
-With one design, the sheet fills automatically. Click Preview sheet to
-see the count. Click the number to set an exact quantity or choose
-Auto-fill to restore automatic page filling.
+Start with one copy per file, even for a single design. Click Preview
+sheet to see the layout. Click the number to set an exact quantity.
+With a single design, you can also choose Auto-fill in that dialog to
+fill the page automatically as you change settings.
 
-Use + Add sticker to mix artwork. The first mixed sheet starts with one
-of each design unless you already chose a quantity. Adding the same path
-again adds another copy. Use the arrows below Sticker preview to cycle.
+Use + Add sticker to mix artwork. This keeps quantities you set by hand.
+Adding the same path again adds another copy. Use the arrows below
+Sticker preview to cycle through designs.
 Edit works on the selected design and all its copies. Each design keeps
-its size, outlines, trim distance, smoothness, white border, join width,
+its size, outlines, trim distance, smoothness, edge detection, join width,
 cut visibility and saved outline or paint changes.
 
 In Sticker preview, Remove beside Edit takes the selected design and
 its copies off a mixed sheet. Your saved edits stay intact.
 
-Choose Preview sheet or Print and Cut to fill spare room. Sheet Maker
-starts with the lowest quantities, adds copies as evenly as possible
-and runs Hard Sort. It tries another copy after each pass, including
-smaller designs that may still fit. A full sheet keeps its positions.
-The sorted layout can take a while. Cancel stops the search.
-
 In Sheet preview, choose a sticker from the dropdown. Use minus and
 plus to adjust copies, even while the preview updates. Rapid clicks
 are combined. Max fills the available space with the chosen design
 while keeping the other quantities and spacing. The number settles on
-the count that fits. Click it to enter an exact quantity. Edit opens
-the Sheet view. Hard Sort sits beside Edit in this view.
+the count that fits. Edit opens the Sheet view. Hard Sort sits beside
+Edit in this view.
 
 Equal Fill beside Max runs Hard Sort on the current copies, then adds
 equal numbers of each design. With 2 A and 4 B and room for 4 more,
@@ -157,8 +180,8 @@ you get 4 A and 6 B. An odd last spot goes to the less represented
 design if it fits. The sheet gap and existing copies are preserved.
 Cancel stops the search.
 
-Save sheet and Open in Studio keep your current quantities. To print a
-partial sheet, save it and open the project in Sticker Print and Cut.
+Preview sheet, Save sheet, Open in Studio and Print and Cut keep the
+quantities you chose. You can print a partial sheet directly.
 
 Enlarge the window for a larger preview. When the preview moves to the
 right of the processing log, both view buttons move below the preview.
@@ -182,14 +205,15 @@ It can use up to eight CPU threads. Keep sticker_native.dll in the
 engine folder. It also handles layout editing and rear rendering.
 
 To make separate projects, use Folder or hold Shift while clicking
-Browse and select several files. Ordinary Browse replaces the sheet.
+Browse and select several files. These batches still fill a separate
+sheet per image. Ordinary Browse replaces the current sheet.
 
 PAPER AND REGISTRATION MARKS
 
 Choose 12 × 12 in (default) or US Letter (8.5 × 11 in, portrait).
 Changing Paper recalculates the layout and available space. Sticker size
 and saved edits stay the same. If a sticker cannot fit, reduce Overall
-size. Estimate fit gives an approximate count for the selected paper.
+size. Choose Max to fill the available space with the selected design.
 
 Registration marks defaults to Auto. Connect the cutter by USB before
 generating a sheet, or choose a pattern to prepare files for another
@@ -215,7 +239,7 @@ DIMENSIONS AND CUT LINES
 Overall size   2.5 in     Longest side of the finished sticker
 Inner outline  0.030 in   From the artwork to the red inner cut
 Outer outline  0.025 in   From the red cut to the blue outer cut
-Smoothness     50         Original curve fitting
+Smoothness     100        Maximum smoothing
 
 Enter distances in decimal inches. Overall size changes by 0.1 in from
 0.5 to 11 in. Each outline changes by 0.005 in from 0.005 to 0.250 in.
@@ -225,7 +249,8 @@ Increasing either offset reduces the artwork proportionally to keep
 the size fixed.
 
 Move Smoothness toward 0 to follow finer detail or toward 100 to soften
-small bumps and bends.
+small bumps and bends. The factory default is 100. If you previously
+saved a different default, the program keeps it.
 
 Four independent checkboxes start on. Their settings apply to the preview
 and the saved project.
@@ -263,14 +288,15 @@ setting in the editor, click Redraw first to use the new spacing.
 Dragging blue moves both unlocked curves together. Check Lock blue to
 adjust only red, or Lock red to adjust only blue. Radius sets how far a
 pull reaches, in inches. Use a small radius for a corner or a larger one
-for a gentle bend. The editor can spread a pull along nearby sections or
-shorten it to protect the artwork and joins. It checks the curves again
+for a gentle bend. You can pull cuts into the artwork. Ink beyond the cut
+still prints, so check for bleed near other stickers. The editor can
+spread or shorten a pull to preserve cut spacing. It checks the curves again
 on release. In tight bends it can merge sections of the same line that
 come within the Trim distance under Sheet settings. The default is
 0.025 in. Set it from 0.000 to 0.100 in in steps of 0.001 in. Zero
 turns off this trimming. Sheet gap still applies between stickers.
 
-PAINT THE CUT AREA
+BRUSHES FOR CUTS AND ARTWORK
 
 1. Choose Include to add material to the sticker. Start inside the main
    shape and paint outward, or paint over a hole to fill it.
@@ -278,41 +304,43 @@ PAINT THE CUT AREA
    notch. For a freeform hole, keep the entire brush inside the sticker
    and paint the area you want removed. You can cut through printed
    details. The original image and printed artwork stay unchanged.
-3. Choose Erase and brush over the part of an earlier Include or Exclude
-   stroke you want to remove. This also works on strokes you already
-   applied. For example, erase one end of an Exclude stroke to shorten a
-   slot. The rest of the slot stays in place.
+3. Choose Erase to remove parts of the printed image. Drag over a detail
+   to make it transparent on every copy. The cut lines stay in place.
+   The original image file stays intact.
 4. Set Brush size with the slider or number box. The diameter starts at
    0.200 in and changes in steps of 0.010 in. The maximum is 20% of the
    sticker's width. A sticker 2.5 in wide allows up to 0.500 in. On
    narrow stickers the maximum also limits the starting diameter and
    can reduce the usual minimum of 0.050 in.
-5. Undo and Redo step through pending strokes. Click Redraw to apply the
-   strokes to the cut lines, or Clear paint to discard all pending
-   strokes, including eraser marks. Paint can reshape both outlines, even
-   when you have locked one or both lines for dragging.
+5. Release the mouse to apply each stroke. Include and Exclude reshape
+   both outlines, even when you have locked one or both for dragging.
+   Press Ctrl+Z to undo one stroke or Ctrl+Y to restore it.
 
 Check both colors around holes. A small hole may have room for only a
-red cut. Enlarge it if you need a blue cut too. If a stroke splits the
-sticker or weakens a join, undo it and try a smaller brush or move it
-away from the join.
+red cut. Enlarge it if you need a blue cut too. You can narrow a join
+as long as the sticker stays connected. If a stroke would split the
+sticker, shorten it or try a smaller brush.
 
 REDRAW, SMOOTH AND SAVE
 
-Choose Redraw to update the places you painted, erased or edited.
+Choose Smooth to soften a section of an unlocked cut line. Set Brush
+size and Smoothness, then drag over the line and release. Pending
+spacing changes apply first. Ctrl+Z undoes the stroke.
+
+Choose Redraw to refit the sections of the lines you dragged.
 It also applies any changes to Inner outline and Outer outline across
 the sticker. Leave the spacing unchanged to keep the update local.
 
-Choose Smooth to use the Smoothness slider on the entire sticker,
-including the edges of interior holes. Smooth also applies pending paint,
-eraser marks and outline spacing. You can go straight to Smooth after
-painting. Inspect narrow joins and bends after either operation.
+Choose Smooth all to use the Smoothness slider on the entire sticker,
+including the edges of interior holes. Smooth all applies pending
+outline spacing, too. Inspect narrow joins and bends after smoothing.
 
-Undo (Ctrl+Z) and Redo (Ctrl+Y) step through changes. Finish pending edits
-with Redraw or Smooth before leaving the editor. Apply or X saves the
-curves and returns the applied settings to the main window. Cancel
-discards changes made since opening the editor.
+Undo (Ctrl+Z) and Redo (Ctrl+Y) step through changes. Apply or X saves
+the artwork edits and curves and returns the applied settings to the
+main window. Cancel discards changes made since opening the editor.
 
+Each active Edge Detection mode and aggression level keeps separate
+edits for the same image.
 Saved edits follow the artwork across copies, size changes, outline
 offsets and smoothness settings. Check the result in Preview sheet. After
 a sheet has been drawn, Edit also lets you inspect it at a larger size.
@@ -326,11 +354,11 @@ Defaults resets the settings and keeps your edits and file paths.
 On a mixed sheet, Defaults and Reload affect the selected design only.
 The sheet settings and output path stay in place.
 
-For a single design, Reload discards saved and current edits,
-restores all defaults including the automatic output path, and reads the
-image from disk for a new single sticker preview. In a batch with no
-preview, Reload affects only the first image. Your source file and
-previously generated sheets stay intact.
+For a single design, Reload discards saved and current edits, resets
+the dimensions and output path, and reads the image from disk. Both
+Defaults and Reload keep the design's current edge settings.
+In a batch with no preview, Reload affects only the first image. Your
+source file and previously generated sheets stay intact.
 
 To clear edits while keeping your settings, use Reset in the editor
 and click Apply.
@@ -343,10 +371,7 @@ that changes will only last until you close the program.
 
 PREVIEWS AND LAYOUT
 
-Estimate fit uses a small copy of the artwork and approximates joins and
-spacing. Fine details, smoothing and manual edits can change the final
-count. If a matching sheet is already available, the log shows its verified
-count. Use Preview sheet to confirm how many copies the program will place.
+Preview sheet shows the number of copies actually placed.
 
 The single sticker preview skips page layout and file creation. The bottom
 log shows elapsed time in milliseconds. Repeated previews can reuse a
@@ -354,15 +379,12 @@ drawing. Sheet gap, perimeter, dot and machine settings leave the single
 sticker's shape unchanged. A batch preview uses the first image. To adjust
 each design, open it individually and save its edits before the batch.
 
-White border defaults to Remove, which strips connected exterior white.
-Choose Keep for white details touching the edge. Transparency gives the
-cleanest contours. Hover over White border, Sheet gap or Join width for
-help. The labels and fields have the same tooltips.
-
 Join width starts at 0.180 in. Unprinted material joins separate details
-so they peel as one sticker. The contours can widen near tight returns or
-detached parts. The generator uses the selected trim distance and drops
-small unsafe internal loops. Inspect intricate designs in Edit.
+so they peel as one sticker. This setting applies to automatic outlines.
+You can narrow a join in Edit without changing the setting. The contours
+can widen near tight returns or detached parts. The generator uses the
+selected trim distance and drops small unsafe internal loops. Inspect
+intricate designs in Edit.
 
 Sheet gap starts at 0.050 in between outer contours and from each outer
 contour to the sheet boundary. The generator compares rotated and
@@ -386,7 +408,7 @@ sheets in the companion. Both buttons build and save any sheets they
 need. They reuse an unchanged project saved during this session when
 the artwork, settings and destination still match.
 
-STICKER PRINT AND CUT  0.8.2
+STICKER PRINT AND CUT  0.8.4
 
 Use + or Ctrl+O to open a .studio3 project, or drop it into the window.
 Select the connected cutter before printing. Check the size on the active

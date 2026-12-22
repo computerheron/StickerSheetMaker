@@ -6,35 +6,16 @@ using System.Linq;
 using System.Windows.Forms;
 
 namespace StickerSheet {
-    // Only geometry is painted. Every stroke is an ordered chain of round
-    // brush impressions, in the same artwork-relative units as a drag.
+    // A release commits a single history entry. Every brush uses the same
+    // normalized coordinates as the cut lines, even when the image is resized.
     internal sealed partial class EditView {
-        readonly List<PaintStroke> strokes=new List<PaintStroke>();
-        readonly Stack<PaintStroke> undrawn=new Stack<PaintStroke>();
         readonly List<PointF> ink=new List<PointF>();
         string tool;
         double strokeRadius;
-        public const string AddTool="include", CutTool="exclude", EraseTool="erase";
-        PaintStroke[] appliedPaint=new PaintStroke[0];
-        Bitmap pendingLayer;
-        TextureBrush erasedMarks;
-        PointF marksCenter;
-        float marksUnits;
-        public void SetPaintHistory(MoveEdit[] edits) {
-            appliedPaint=edits.Where(edit=>edit.paint!=null).SelectMany(edit=>edit.paint).ToArray();
-            DropLayers();
-        }
-        void DropLayers() {
-            if(erasedMarks!=null){erasedMarks.Dispose();erasedMarks=null;}
-            if(pendingLayer!=null){pendingLayer.Dispose();pendingLayer=null;}
-        }
+        public const string AddTool="include", CutTool="exclude", EraseTool="erase_art", SmoothTool="smooth";
+        public Action<PaintStroke> BrushReleased;
         public int BrushDiameter=200;
         public bool Painting {get{return tool!=null;}}
-        public bool HasPaint {get{return strokes.Count!=0;}}
-        public bool CanRestoreStroke {get{return undrawn.Count!=0;}}
-        public int StrokeCount {get{return strokes.Count;}}
-        public PaintStroke[] PendingPaint {get{return HasPaint?strokes.ToArray():null;}}
-        public Action PaintChanged;
         public string PaintMode {
             get{return tool;}
             set{
@@ -46,36 +27,62 @@ namespace StickerSheet {
         internal static Color Swatch(string mode) {
             return mode==AddTool?Color.FromArgb(0,118,84):
                    mode==EraseTool?Color.FromArgb(111,53,167):
+                   mode==SmoothTool?Color.FromArgb(0,104,132):
                    mode==CutTool?Color.FromArgb(177,66,12):Color.FromArgb(27,89,174);
         }
-        void StrokeChanged() {
-            if(PaintChanged!=null)PaintChanged();
-            Invalidate();
+        // The clean bitmap remains available for undo. The active eraser
+        // works on a temporary copy so loss of capture can cancel the stroke.
+        Bitmap erased,erasing;
+        PaintStroke[] artworkHistory=new PaintStroke[0];
+        Bitmap VisibleArt {get{return erasing??erased??art;}}
+        static void ErasePixels(Bitmap image,double radius,PointF[] points) {
+            float span=Math.Max(image.Width,image.Height);
+            using(var g=Graphics.FromImage(image)) {
+                g.CompositingMode=CompositingMode.SourceCopy;
+                g.SmoothingMode=SmoothingMode.AntiAlias;
+                g.PixelOffsetMode=PixelOffsetMode.HighQuality;
+                g.ScaleTransform(span,span);
+                StrokeShape(g,Brushes.Transparent,(float)radius,points);
+            }
         }
-        public void UndoStroke() {
-            if(!HasPaint)return;
-            undrawn.Push(strokes[strokes.Count-1]);strokes.RemoveAt(strokes.Count-1);
-            StrokeChanged();
+        internal static bool ArtworkEdit(MoveEdit e){return e.brush!=null && e.brush.mode==EraseTool;}
+        void RestoreArtwork(MoveEdit[] edits) {
+            var applied=edits.Where(ArtworkEdit).Select(e=>e.brush).ToArray();
+            if(applied.SequenceEqual(artworkHistory))return;
+            // A new stroke extends the current bitmap. Undo and reopening
+            // replay only the raster strokes. They never change a cut.
+            int start=artworkHistory.Length;
+            if(!applied.Take(start).SequenceEqual(artworkHistory)) {
+                if(erased!=null){erased.Dispose();erased=null;}
+                start=0;
+            }
+            if(applied.Length>start) {
+                if(erased==null)erased=(Bitmap)art.Clone();
+                foreach(var stroke in applied.Skip(start))ErasePixels(erased,stroke.r,StrokePoints(stroke));
+            }
+            artworkHistory=applied;
         }
-        public void RestoreStroke() {
-            if(!CanRestoreStroke)return;
-            strokes.Add(undrawn.Pop());StrokeChanged();
-        }
-        public void ClearStrokes() {
-            strokes.Clear();undrawn.Clear();ink.Clear();StrokeChanged();
-        }
+        void CancelErase() {if(erasing!=null){erasing.Dispose();erasing=null;}}
         bool PaintDown(MouseEventArgs e) {
             if(!Painting || e.Button!=MouseButtons.Left)return false;
-            if(tool==EraseTool && !HasPaint && appliedPaint.Length==0)return true;
+            if(tool==SmoothTool && target==null)return true;
             strokeRadius=BrushDiameter/(2000.0*inches);
             ink.Clear();ink.Add(World(e.Location));
+            if(tool==EraseTool) {
+                erasing=(Bitmap)VisibleArt.Clone();
+                ErasePixels(erasing,strokeRadius,ink.ToArray());
+            }
             Capture=true;Invalidate();return true;
         }
         void ExtendStroke(Point point,bool finish) {
             PointF p=World(point);
             // Preserve corners while bounding the file size at high zoom.
             double limit=finish?1e-8:Math.Min(.00125,strokeRadius*.08);
-            if(Dist2(ink[ink.Count-1],p)>limit*limit)ink.Add(p);
+            var last=ink[ink.Count-1];
+            if(Dist2(last,p)>limit*limit) {
+                ink.Add(p);
+                if(erasing!=null)ErasePixels(erasing,strokeRadius,new[]{last,p});
+            }
         }
         bool PaintMove(MouseEventArgs e) {
             if(!Painting || pan)return false;
@@ -88,11 +95,14 @@ namespace StickerSheet {
             mouse=e.Location;ExtendStroke(mouse,true);
             var xy=new double[ink.Count*2];
             for(int i=0;i<ink.Count;i++){xy[2*i]=ink[i].X;xy[2*i+1]=ink[i].Y;}
-            strokes.Add(new PaintStroke{mode=tool,r=strokeRadius,xy=xy});
-            ink.Clear();undrawn.Clear();Capture=false;
-            StrokeChanged();return true;
+            var stroke=new PaintStroke{mode=tool,r=strokeRadius,xy=xy};
+            ink.Clear();Capture=false;
+            CancelErase();
+            Invalidate();
+            if(BrushReleased!=null)BrushReleased(stroke);
+            return true;
         }
-        void PaintCaptureLost() {if(ink.Count!=0){ink.Clear();Invalidate();}}
+        void PaintCaptureLost() {if(ink.Count!=0){ink.Clear();CancelErase();Invalidate();}}
         static void StrokeShape(Graphics g,Brush brush,float radius,PointF[] points) {
             if(points.Length==1) {
                 g.FillEllipse(brush,points[0].X-radius,points[0].Y-radius,2*radius,2*radius);
@@ -109,65 +119,12 @@ namespace StickerSheet {
             for(int i=0;i<points.Length;i++)points[i]=new PointF((float)xy[i*2],(float)xy[i*2+1]);
             return points;
         }
-        // Render the history in screen coordinates for the pending eraser.
-        // Transparent pixels clear pending paint. A hatch shows exactly
-        // where the eraser hits an earlier, already-applied stroke.
-        Brush EraserFill(Matrix world,float units) {
-            if(appliedPaint.Length==0)return Brushes.Transparent;
-            if(erasedMarks!=null && marksCenter==center && marksUnits==units)return erasedMarks;
-            if(erasedMarks!=null){erasedMarks.Dispose();erasedMarks=null;}
-            using(var mask=new Bitmap(Width,Height,System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
-            using(var hatch=new HatchBrush(HatchStyle.ForwardDiagonal,
-                        Color.FromArgb(195,107,46,173),Color.FromArgb(92,240,229,255))) {
-                using(var layer=Graphics.FromImage(mask)) {
-                    layer.CompositingMode=CompositingMode.SourceCopy;
-                    layer.SmoothingMode=SmoothingMode.AntiAlias;
-                    layer.PixelOffsetMode=PixelOffsetMode.HighQuality;
-                    foreach(var stroke in appliedPaint) {
-                        var points=StrokePoints(stroke);
-                        world.TransformPoints(points);
-                        StrokeShape(layer,stroke.mode==EraseTool?Brushes.Transparent:hatch,
-                                    (float)stroke.r*units,points);
-                    }
-                }
-                erasedMarks=new TextureBrush(mask,WrapMode.Clamp);
-            }
-            marksCenter=center;marksUnits=units;
-            return erasedMarks;
-        }
-        void DrawPending(Graphics g,float units) {
-            if(Width<1 || Height<1)return;
-            if(pendingLayer==null || pendingLayer.Size!=ClientSize) {
-                DropLayers();
-                pendingLayer=new Bitmap(Width,Height,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-                Disposed-=PaintingDisposed;Disposed+=PaintingDisposed;
-            }
-            using(var world=g.Transform)
-            using(var add=new SolidBrush(Color.FromArgb(126,0,210,132)))
-            using(var cut=new SolidBrush(Color.FromArgb(146,255,112,24)))
-            using(var layer=Graphics.FromImage(pendingLayer)) {
-                layer.Clear(Color.Transparent);
-                layer.CompositingMode=CompositingMode.SourceCopy;
-                layer.SmoothingMode=SmoothingMode.AntiAlias;
-                layer.PixelOffsetMode=PixelOffsetMode.HighQuality;
-                for(int i=0;i<strokes.Count+(ink.Count==0?0:1);i++) {
-                    var stroke=i==strokes.Count?null:strokes[i];
-                    string mode=stroke==null?tool:stroke.mode;
-                    float radius=(float)(stroke==null?strokeRadius:stroke.r)*units;
-                    var points=stroke==null?ink.ToArray():StrokePoints(stroke);
-                    world.TransformPoints(points);
-                    Brush fill=mode==EraseTool?EraserFill(world,units):mode==AddTool?add:cut;
-                    StrokeShape(layer,fill,radius,points);
-                }
-            }
-            var state=g.Save();
-            g.ResetTransform();
-            g.DrawImageUnscaled(pendingLayer,0,0);
-            g.Restore(state);
-        }
-        void PaintingDisposed(object sender,EventArgs e) {DropLayers();}
         void PaintOverlay(Graphics g,float units) {
-            if(HasPaint || ink.Count>0)DrawPending(g,units);
+            if(ink.Count>0 && tool!=EraseTool) {
+                var color=tool==AddTool?Color.FromArgb(126,0,210,132):
+                    tool==SmoothTool?Color.FromArgb(100,0,180,215):Color.FromArgb(146,255,112,24);
+                using(var fill=new SolidBrush(color))StrokeShape(g,fill,(float)strokeRadius,ink.ToArray());
+            }
             if(!Painting || pan || !hover)return;
             PointF p=World(mouse);
             float r=(float)(BrushDiameter/(2000.0*inches));
@@ -181,6 +138,9 @@ namespace StickerSheet {
                         g.DrawPolygon(pen,new[]{new PointF(p.X-d,p.Y+.35f*d),new PointF(p.X+.35f*d,p.Y-d),
                             new PointF(p.X+d,p.Y-.35f*d),new PointF(p.X-.35f*d,p.Y+d)});
                         g.DrawLine(pen,p.X-.5f*d,p.Y-.15f*d,p.X+.15f*d,p.Y+.5f*d);
+                    } else if(tool==SmoothTool) {
+                        float d=Math.Min(.6f*r,7/units);
+                        g.DrawBezier(pen,p.X-d,p.Y,p.X-.33f*d,p.Y-d,p.X+.33f*d,p.Y+d,p.X+d,p.Y);
                     } else {
                         float d=Math.Min(.6f*r,5/units);
                         g.DrawLine(pen,p.X-d,p.Y,p.X+d,p.Y);
@@ -201,7 +161,6 @@ namespace StickerSheet {
         readonly Label brushLimit=new Label{TextAlign=ContentAlignment.MiddleLeft,ForeColor=Color.FromArgb(64,83,106)};
         bool syncingBrush;
         decimal preferredBrush=.200m;
-        Button clearPaint;
         void BrushChanged() {
             if(syncingBrush)return;
             preferredBrush=brushBox.Value;
@@ -215,7 +174,6 @@ namespace StickerSheet {
             view.Invalidate();
         }
         void SyncBrushLimit() {
-            view.SetPaintHistory(job.edits);
             // Round the actual width limit down. Preserve the requested
             // diameter across a temporary clamp, e.g. when undoing a resize.
             decimal max=Math.Max(.001m,Math.Floor((decimal)view.StickerWidthInches*200m)/1000m);
@@ -248,21 +206,24 @@ namespace StickerSheet {
             problem=null;UpdateState();view.Focus();
         }
         void BuildPainter() {
-            paintBar.SetBounds(0,91,ClientSize.Width,40);
+            paintBar.SetBounds(0,134,ClientSize.Width,40);
             paintBar.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
             paintBar.BackColor=Color.FromArgb(245,248,252);
             toolbar.Controls.Add(paintBar);
-            ModeButton(12,72,null,"Drag","Reshape the cut lines. With both unlocked, pull red to keep blue at the applied outer spacing.");
-            ModeButton(90,100,EditView.AddTool,"+  Include","Paint material to keep. Touch the main shape or cover a hole, then press Redraw.");
-            ModeButton(196,100,EditView.CutTool,"-  Exclude","Paint a notch or an interior cutout, including over printed art. Press Redraw to update both cuts.");
-            ModeButton(302,82,EditView.EraseTool,"Erase","Remove parts of earlier Include or Exclude strokes. Purple hatching shows saved paint to remove on Redraw.");
+            ModeButton(12,60,null,"Drag","Reshape the cut lines. With both unlocked, pull red to keep blue at the applied outer spacing.");
+            ModeButton(78,88,EditView.AddTool,"+  Include","Extend the sticker edge or fill a hole. Release to apply both cuts.");
+            ModeButton(172,88,EditView.CutTool,"-  Exclude","Cut a notch or a hole. Release to apply both cuts and keep the printed artwork.");
+            ModeButton(266,62,EditView.EraseTool,"Erase","Erase artwork from the print. Your original image file and cut paths stay intact.");
+            ModeButton(334,82,EditView.SmoothTool,"Smooth","Soften the section of an unlocked cut line under the brush. Smoothness sets the strength.");
             var label=new Label{Text="Brush size",TextAlign=ContentAlignment.MiddleLeft};
-            label.SetBounds(402,4,79,30);
-            brushRail.SetBounds(477,9,153,27);
-            brushBox.SetBounds(637,7,76,25);
+            label.SetBounds(429,4,76,30);
+            brushRail.SetBounds(507,9,231,27);
+            brushRail.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
+            brushBox.SetBounds(746,7,76,25);
             var unit=new Label{Text="in",TextAlign=ContentAlignment.MiddleLeft};
-            unit.SetBounds(715,4,24,30);
-            brushLimit.SetBounds(740,4,100,30);
+            unit.SetBounds(824,4,22,30);
+            brushLimit.SetBounds(848,4,120,30);
+            brushBox.Anchor=unit.Anchor=brushLimit.Anchor=AnchorStyles.Top|AnchorStyles.Right;
             const string brushHelp="Brush diameter in inches. Each step changes it by 0.010 in, up to one fifth of the sticker width. Existing strokes keep their size.";
             foreach(Control c in new Control[]{label,brushRail,brushBox,unit,brushLimit}) {
                 paintBar.Controls.Add(c);
@@ -275,21 +236,19 @@ namespace StickerSheet {
             };
             brushBox.ValueChanged+=delegate{BrushChanged();};
             SyncBrushLimit();
-            clearPaint=AddButton(paintBar,"Clear paint",ClientSize.Width-129,117,delegate{view.ClearStrokes();},
-                "Clear the paint waiting for Redraw. Use Undo to revert an applied change.");
-            clearPaint.Anchor=AnchorStyles.Right|AnchorStyles.Top;clearPaint.Top=5;clearPaint.Height=29;
             SelectMode(null);
         }
         string PaintingHint() {
+            if(view.PaintMode==EditView.SmoothTool)
+                return view.Target==null?"Unlock a cut line to use Smooth.":
+                    "Smooth   \u00b7   Brush over an unlocked cut line. Release to smooth that area.\n"+
+                    (settings.SpacingPending(job)?"Pending spacing applies first.":"Smoothness sets the strength. Ctrl+Z undoes the stroke.");
             if(view.PaintMode==EditView.EraseTool)
-                return "Erase   ·   Brush over Include or Exclude paint. Purple hatching marks previously applied paint to remove.\nPress Redraw to update the cuts. Undo restores the last stroke.";
-            if(view.HasPaint)
-                return String.Format("{0} pending stroke{1}   ·   Press Redraw to update both contours. Undo removes the last stroke.\nThe printed artwork stays unchanged. Redraw or clear the paint before using Apply.",
-                    view.StrokeCount,view.StrokeCount==1?"":"s");
+                return "Erase   \u00b7   Brush over artwork to remove it from the print. Cut lines stay in place.\nCtrl+Z restores the last stroke. The original file stays intact.";
             if(view.PaintMode==EditView.AddTool)
-                return "Include   ·   Paint onto the sticker to extend its edge or fill a hole. Press Redraw to apply.\nBrush size is the diameter. Right-drag to pan.";
+                return "Include   \u00b7   Extend the sticker edge or fill a hole. Release to update both cuts.\nCtrl+Z undoes the stroke. Right-drag to pan.";
             if(view.PaintMode==EditView.CutTool)
-                return "Exclude   ·   Paint across an edge for a notch, or inside for a hole. Press Redraw to apply.\nYou can paint over printed areas. Right-drag to pan.";
+                return "Exclude   \u00b7   Brush across an edge for a notch, or inside for a hole. Release to update both cuts.\nArtwork stays unchanged. Ctrl+Z undoes the stroke.";
             return null;
         }
     }

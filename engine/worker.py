@@ -12,14 +12,14 @@ import estimate
 
 def _single(req, notify):
     source = Path(req['source'])
-    if not source.is_file() or source.suffix.lower() not in {'.png', '.webp'}:
-        raise ValueError('Choose a PNG or WebP image.')
+    if not source.is_file() or source.suffix.lower() not in studio.IMAGE_SUFFIXES:
+        raise ValueError('Choose a PNG, JPG or WebP image.')
     blue = req.get('blue') or (16, 8, 1)
     red = req.get('red') or (38, 8, 1)
     blob, report = studio.sticker_sheet(
         source, overall_in=req['size'], inner_thou=req['inner'], outer_thou=req['outer'],
         gap=req['gap'] / 1000, bridge=req['join'], border=req['border'], progress=notify,
-        blue_settings=blue, red_settings=red, smoothness=req.get('smoothness',50),
+        aggression=req.get('aggression',50), blue_settings=blue, red_settings=red, smoothness=req.get('smoothness'),
         edits=req.get('edits'),draw_blue=req.get('draw_blue',True),draw_red=req.get('draw_red',True),
         draw_perimeter=req.get('draw_perimeter',True),draw_dot=req.get('draw_dot',True),
         red_kiss=req.get('red_kiss',True),paper=req.get('paper','12x12'),
@@ -56,7 +56,12 @@ def serve(requests):
             # A 1.3 window left running during an in-place upgrade can
             # restart its private worker. Match that old UI for that window.
             req.setdefault('red_kiss',False)
-            if message['mode'] == 'layout':
+            if message['mode'] == 'duplicate':
+                import mixed_pack
+                row = mixed_pack.duplicate(message['outlines'], req['previous'], req['fill_index'],
+                                           req['paper'], req['draw_dot'], req['gap'])
+                send('=' + json.dumps(dict(placements=[row]), allow_nan=False))
+            elif message['mode'] == 'layout':
                 import mixed
                 _, info = mixed.generate(req, lambda phase: send('+' + phase), layout_only=True)
                 send('=' + json.dumps(info, allow_nan=False))
@@ -83,12 +88,11 @@ def serve(requests):
         except BrokenPipeError:
             return
         except Exception as exc:
-            reason = str(exc).replace('--border keep', 'Keep for White border')
+            reason = str(exc).replace('--border keep', 'None for Edge Detection')
             send('!' + json.dumps(reason or 'Check the artwork and settings.'))
 
 
 if __name__ == '__main__':
-    # Load PNG and WebP support during the background warmup instead of on
-    # the first click of Estimate fit, Preview or Edit.
-    from PIL import PngImagePlugin, WebPImagePlugin
+    # Warm up image decoders before the first preview.
+    from PIL import JpegImagePlugin, PngImagePlugin, WebPImagePlugin
     serve(sys.stdin.buffer)

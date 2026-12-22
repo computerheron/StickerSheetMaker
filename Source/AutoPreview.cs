@@ -70,7 +70,7 @@ namespace StickerSheet {
             RefreshMix();
             whole.Text=sheet?"Show stic&ker":"Preview s&heet";
             tips.SetToolTip(whole,sheet?"Return to automatic single-sticker preview.":
-                "Fill spare room evenly across designs and Hard Sort the sheet.");
+                "Show the sheet using the current sticker quantities.");
         }
         void SwitchView(object sender,EventArgs e) {
             if(Busy && !previewing)return;
@@ -79,7 +79,7 @@ namespace StickerSheet {
             if(!Busy)RefreshRegistration();
             if(previewing)cancelSource.Cancel();
             SetSheetMode(!sheetMode);
-            balanceOnEntry=sheetMode;
+            balanceOnEntry=sheetMode && AutomaticSheet;
             InvalidateResult();ArmPreview(15);
         }
         void NewInput() {
@@ -136,16 +136,18 @@ namespace StickerSheet {
                 Job job;
                 readingValues=true;
                 try { job=single?NewJob(source):SheetJob(source); } finally {readingValues=false;}
-                job.balance=!single && !job.manual && balanceOnEntry;
                 string key=job.Key(single);
                 Result result=single?stickerResult:sheetResult;
+                job.balance=!single && job.stickers==null && !job.manual && balanceOnEntry &&
+                    (result==null || result.key!=key);
                 bool cached=result!=null && result.Matches(key,job.balance) && (!rearVisible || result.info.shapes!=null);
-                if(!cached || rearVisible) {
+                bool reuse=cached && (!rearVisible || CanReuseRear(result));
+                if(!reuse) {
                     previewing=true;
                     cancelSource=new CancellationTokenSource();
                     UpdateResetButtons();
                     var token=cancelSource.Token;
-                    edit.Enabled=saveSheet.Enabled=openStudio.Enabled=printCut.Enabled=estimate.Enabled=false;
+                    edit.Enabled=saveSheet.Enabled=openStudio.Enabled=printCut.Enabled=false;
                     cancel.Enabled=true;
                     surface.Generating=true;surface.Single=single;
                     surface.Invalidate();
@@ -168,15 +170,16 @@ namespace StickerSheet {
                 if(!single && !cached){RememberLayout(result);sheetResult=result;}
                 if(current!=result)Write((single?"Previewing sticker":"Previewing sheet")+"   ·   "+Path.GetFileName(source));
                 if(rearVisible) {
-                    await ShowRear(result,stamp,cancelSource.Token);
+                    if(reuse)DisplayRear(result,surface.RearImage);
+                    else await ShowRear(result,stamp,cancelSource.Token);
                     if(stamp!=revision || closing)return;
                 }
                 else if(current!=result)ShowResult(result);
                 else UpdateSummary(result);
                 progress.Value=1000;
                 clock.Stop();
-                Write(String.Format("{0} generated in {1:0.0} ms{2}",single?"Preview":"Sheet preview",
-                    clock.Elapsed.TotalMilliseconds,cached?" (cached)":""));
+                Write(String.Format("{0} {1} in {2:0.0} ms",single?"Preview":rearVisible?"Rear preview":"Sheet preview",
+                    reuse?"reused":"generated",clock.Elapsed.TotalMilliseconds));
             } catch(OperationCanceledException) {
                 if(!pending && !closing) {
                     MarkPreviewStale();
@@ -194,7 +197,7 @@ namespace StickerSheet {
                     cancelSource.Dispose();cancelSource=null;
                     UpdateResetButtons();
                     surface.Generating=false;surface.Invalidate();
-                    saveSheet.Enabled=openStudio.Enabled=printCut.Enabled=estimate.Enabled=true;cancel.Enabled=false;
+                    saveSheet.Enabled=openStudio.Enabled=printCut.Enabled=true;cancel.Enabled=false;
                     if(closing)BeginInvoke((Action)Close);
                 }
                 edit.Enabled=InputText.Length!=0;

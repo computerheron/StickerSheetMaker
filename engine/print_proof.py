@@ -70,7 +70,8 @@ def _template(doc, red_kiss):
     after_edge = s.end(base, s.OUTLINE_AT)
     edge = s.perimeter_record(red_kiss, paper)
     tail = ((edge if perimeter else b'') + base[after_edge:s.DOT_AT] +
-            (s.PRINT_ONLY_DOT if dot else b'') + base[s.end(base, s.DOT_AT):s.end(base, 966)])
+            (s.dot_record(paper, s.saved_dot_flip(doc, paper)) if dot else b'') +
+            base[s.end(base, s.DOT_AT):s.end(base, 966)])
     _require(doc[stop-len(tail):stop] == tail)
     layers = s.u(base, 971) + 1 - len(s.FIXTURES)
     count = s.u(doc, table+5) + 1 - layers - len(guides)
@@ -271,7 +272,7 @@ def render(blob, size=SIZE, *, separate_guides=False, registration=None):
             masks[ink] = Image.new('L', page.size)
         view._stroke(ImageDraw.Draw(masks[ink]), points, 255, width)
 
-    edge, dot_points = s._sheet_guides(draw_dot=dot, paper=paper)
+    edge, dot_points = s._sheet_guides(dot, paper, s.saved_dot_flip(doc, paper))
     if perimeter:
         stroke(RED if red_kiss else BLUE, edge * scale)
 

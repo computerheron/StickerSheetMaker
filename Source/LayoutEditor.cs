@@ -26,7 +26,7 @@ namespace StickerSheet {
             SmallChange=1,TickStyle=TickStyle.None,AutoSize=false,AccessibleName="Logo size in percent"};
         readonly Label sizeReadout=new Label(),rearHelp=new Label();
         bool sizing;
-        readonly NumericUpDown tileAngle=new NumericUpDown(),angle=new NumericUpDown(),rotation=new NumericUpDown(),
+        readonly NumericUpDown tileAngle=new NumericUpDown(),rotation=new NumericUpDown(),
             force=new NumericUpDown(),speed=new NumericUpDown(),passes=new NumericUpDown();
         readonly ToolTip tips=new ToolTip{AutoPopDelay=10000,InitialDelay=340};
         readonly HashSet<int> selected=new HashSet<int>();
@@ -34,12 +34,12 @@ namespace StickerSheet {
         readonly Func<SheetScene,Task> commit;
         readonly string outputStem;
         readonly CancellationToken token;
-        readonly decimal nudge,step;
+        readonly decimal nudge;
         readonly Font bold=new Font("Segoe UI Semibold",9.5f);
         readonly Color accent=Color.FromArgb(23,77,171);
         readonly Button undo,redo,remove;
         SheetScene scene;
-        Bitmap image;
+        Bitmap image,otherSide;
         bool back,binding,truncatedHistory;
         string note;
         internal bool Busy {get;private set;}
@@ -57,7 +57,7 @@ namespace StickerSheet {
                     scene.Plan.Force,scene.Plan.Speed,scene.Plan.Passes):"";
                 return common+"\n"+(back?profile+"Red guides never print. Flip "+
                     (scene.Plan.FlipY?"top to bottom.":"left to right."):
-                    "Drag to move or use the round handle to rotate. Arrow keys nudge. Apply checks spacing.");
+                    "Drag corners to resize or the round handle to rotate. Arrow keys nudge. Apply checks spacing.");
             }
         }
         void Notify(){var handler=Changed;if(handler!=null)handler();}
@@ -81,7 +81,7 @@ namespace StickerSheet {
         }
         internal LayoutEditor(Func<Task<SheetScene>> open,Func<SheetScene,Task> apply,
                 CancellationToken cancellation,MakerSettings prefs,string stem) {
-            load=open;commit=apply;token=cancellation;outputStem=stem;nudge=prefs.Nudge;step=prefs.ResizeStep;
+            load=open;commit=apply;token=cancellation;outputStem=stem;nudge=prefs.Nudge;
             SuspendLayout();AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
             Font=new Font("Segoe UI",9.25f);ForeColor=Color.FromArgb(32,49,69);Size=new Size(980,620);
             rail.BackColor=Color.White;rail.Width=296;rail.Dock=DockStyle.Right;rail.AutoScroll=true;
@@ -97,24 +97,16 @@ namespace StickerSheet {
             undo=ButtonAt(z,"\u21b6",188,0,36,()=>History(false),"Undo (Ctrl+Z)");
             redo=ButtonAt(z,"\u21b7",230,0,36,()=>History(true),"Redo (Ctrl+Y)");
             undo.AccessibleName="Undo";redo.AccessibleName="Redo";
-            At(rail,front,"",14,87,266,298);At(rail,rear,"",14,87,266,404);
-            At(front,frontInfo,"Select a sticker to move or rotate it.",0,0,265,45).AutoEllipsis=true;
-            LabelAt(front,"Sticker angle",0,51,110).Font=bold;
-            Number(front,angle,"Sticker angle in degrees",124,53,106,-360,360,1,1,SetFrontAngle);
-            LabelAt(front,"\u00b0",236,49,20);
-            ButtonAt(front,"\u221290\u00b0",0,88,60,()=>Turn(-90));
-            ButtonAt(front,"\u221215\u00b0",67,88,60,()=>Turn(-15));
-            ButtonAt(front,"+15\u00b0",134,88,60,()=>Turn(15));
-            ButtonAt(front,"+90\u00b0",201,88,63,()=>Turn(90));
-            ButtonAt(front,"Restore original positions",0,130,264,RestoreFront,"Restore selected copies or all positions if nothing is selected.");
-            At(front,new Label(),"Drag the round handle to rotate the group. Right-drag turns each sticker around its own center.\n\nUse the mouse wheel to zoom and middle-drag to pan.",0,177,262,119);
+            At(rail,front,"",14,87,266,404);At(rail,rear,"",14,87,266,404);
+            BuildSheetList();
             At(rear,fileName,"No logo",0,0,266,23).AutoEllipsis=true;
-            ButtonAt(rear,"Replace logo\u2026",0,25,154,Pick,"Replace selected logos, or all when nothing is selected.").ForeColor=accent;
-            remove=ButtonAt(rear,"Clear logo",160,25,105,()=>ApplyLogo(null));
+            ButtonAt(rear,"Replace logo",0,25,109,()=>Pick(false),"Replace the picture and keep any text below it.").ForeColor=accent;
+            ButtonAt(rear,"Add Text",114,25,82,()=>Pick(true),"Add, change or remove text on the selected backs or all copies.");
+            remove=ButtonAt(rear,"Clear",201,25,64,()=>ApplyLogo(null),"Remove the picture and text.");
             LabelAt(rear,"Logo size",0,63,90).Font=bold;
             At(rear,sizeReadout,"100%",91,63,85,26).TextAlign=ContentAlignment.MiddleRight;
-            ButtonAt(rear,"\u2212",190,61,35,()=>SizeLogo(-1),"Shrink the selected logos or all logos.").AccessibleName="Smaller logos";
-            ButtonAt(rear,"+",230,61,35,()=>SizeLogo(1),"Enlarge the selected logos or all logos, including beyond the edge.").AccessibleName="Larger logos";
+            ButtonAt(rear,"\u2212",190,61,35,()=>SizeLogo(-1),"Subtract five percentage points.").AccessibleName="Smaller logos";
+            ButtonAt(rear,"+",230,61,35,()=>SizeLogo(1),"Add five percentage points, including beyond 300%.").AccessibleName="Larger logos";
             At(rear,logoSize,"",0,94,265,26,"100% uses the initial fit. Turning and moving keep the same size. Click the percentage to reset.");
             sizeReadout.Cursor=Cursors.Hand;
             tips.SetToolTip(sizeReadout,"Click to return to 100%.");
@@ -145,7 +137,7 @@ namespace StickerSheet {
                 Number(rear,profile[i],"Back cut "+labels[i],i*90,210,83,1,new[]{40,30,10}[i],1,0,
                     v=>Edit(()=>{if(k==0)scene.Plan.Force=(int)v;else if(k==1)scene.Plan.Speed=(int)v;else scene.Plan.Passes=(int)v;},false));
             }
-            At(rear,dot,"Rear alignment dot",0,240,262,27,"Print the alignment dot on this side independently of the front.");
+            At(rear,dot,"Rear alignment dot",0,240,262,27,"Print a dot in the same physical corner as the front dot after flipping.");
             dot.Click+=delegate{Edit(()=>scene.Plan.Dot=dot.Checked);};
             ButtonAt(rear,"Recenter logos",0,276,130,()=>{movingLines=false;Alter(b=>b.LogoOffset=PointF.Empty,false);});
             ButtonAt(rear,"Reset lines",136,276,129,ResetLines,"Restore deleted cut pairs and reset their positions and angles. With no selection, restore all pairs.");
@@ -159,15 +151,18 @@ namespace StickerSheet {
             ResumeLayout(true);
         }
         protected override void Dispose(bool disposing) {
-            if(disposing){tips.Dispose();if(image!=null)image.Dispose();if(scene!=null)scene.Dispose();bold.Dispose();}
+            if(disposing){tips.Dispose();ClearPages();if(scene!=null)scene.Dispose();bold.Dispose();}
             base.Dispose(disposing);
         }
         internal async Task ShowSide(bool showBack) {
             if(scene==null)scene=await load();
             if(IsDisposed)return;
+            if(back!=showBack) {
+                var last=image;image=otherSide;otherSide=last;
+            }
             back=showBack;note=null;
             front.Visible=!back;rear.Visible=back;
-            UpdateControls();Redraw();paper.Focus();
+            UpdateControls();paper.Invalidate();paper.Focus();
         }
         internal async Task ApplyLayout() {
             if(scene==null || !Dirty)return;
@@ -185,6 +180,7 @@ namespace StickerSheet {
                 selectedCount.Text=selected.Count==0?scene.Count+" stickers":selected.Count+" selected";
                 undo.Enabled=past.Count!=0;redo.Enabled=future.Count!=0;
                 front.Enabled=rear.Enabled=scene.Count>0;
+                if(!back)RefreshSheetList();
                 if(scene.Count==0) {
                     frontInfo.Text=fileName.Text="Empty sheet";
                     rearHelp.Text="Undo to restore the stickers.";
@@ -201,7 +197,7 @@ namespace StickerSheet {
                     tileAngle.Enabled=list.Any(c=>c.Tile);
                     tileAngle.BackColor=list.Any(c=>c.TileAngle!=b.TileAngle)?Color.LemonChiffon:Color.White;
                     rotation.Value=(decimal)Math.Round(b.Rotation,1);
-                    logoSize.Value=(int)Math.Round(b.LogoScale*100);
+                    logoSize.Value=(int)Math.Min(logoSize.Maximum,Math.Round(b.LogoScale*100));
                     bool varied=list.Any(c=>c.LogoScale!=b.LogoScale);
                     sizeReadout.Text=varied?"Mixed":(b.LogoScale*100).ToString("0.##")+"%";
                     sizeReadout.ForeColor=varied || logoSize.Value>100 || b.Clearance<0?Color.SaddleBrown:accent;
@@ -217,7 +213,7 @@ namespace StickerSheet {
                     }
                     rearHelp.Text=p.Cut && pairs==0?"Cuts removed. Use Reset lines to restore them.":
                         logos==0 && !p.Cut?
-                        (selected.Count==0?"All copies are blank. ":"Blank selection. ")+"Choose Replace logo to add artwork.":
+                        (selected.Count==0?"All copies are blank. ":"Blank selection. ")+"Choose Replace logo or Add Text.":
                         (list.Any(c=>c.Logo!=null && (c.Clearance<0 || (!c.Tile && c.LogoScale>1)))?
                         "Check bleed. ":"")+
                         (selected.Count==0?"All copies. ":CutSelection?"Cut lines selected. ":
@@ -230,10 +226,11 @@ namespace StickerSheet {
                     rotation.Enabled=pairs>0;
                     rotation.BackColor=list.Any(c=>c.Rotation!=b.Rotation)?Color.LemonChiffon:Color.White;
                 } else {
-                    angle.Enabled=selected.Count!=0;
-                    angle.Value=(decimal)Math.Round(scene.Poses[first][1]%360,1);
-                    frontInfo.Text=selected.Count==0?"Select a sticker to move or rotate it.":selected.Count==1?
-                        Path.GetFileName(scene.Sources[first]):selected.Count+" copies selected";
+                    if(selected.Count==0)frontInfo.Text="Click a name to select all copies.";
+                    else {
+                        var box=SelectionBounds(null);
+                        frontInfo.Text=String.Format("Selection   {0:0.000} \u00d7 {1:0.000} in",box.Width,box.Height);
+                    }
                 }
             } finally{binding=false;}
         }
@@ -245,16 +242,25 @@ namespace StickerSheet {
         void SetBusy(bool value,string text) {
             Busy=value;paper.Enabled=rail.Enabled=!value;note=text;Notify();
         }
-        async void Pick() {
-            var path=RearFiles.Choose(this);if(path==null)return;
-            SetBusy(true,"Reading the logo.");
+        async void Pick(bool text) {
+            var targets=Targets().Select(i=>scene.Plan.Copies[i]).ToArray();
+            var path=text?null:RearFiles.Choose(this);
+            var caption=text?LogoTextDialog.Prompt(this,targets):null;
+            if(path==null && caption==null)return;
+            SetBusy(true,"Preparing the logo.");
             try {
-                var logo=await Task.Run(()=>RearFiles.Load(path,token),token);
-                if(!IsDisposed){ApplyLogo(logo);paper.Focus();}
+                var artwork=await Task.Run(()=>BackLogo.Prepare(targets,
+                    path==null?null:RearFiles.Load(path,token),caption,token),token);
+                if(IsDisposed || token.IsCancellationRequested)return;
+                note=null;
+                if(targets.Where((b,i)=>b.Logo!=artwork[i]).Any()) {
+                    movingLines=false;
+                    Edit(()=>BackLogo.Apply(targets,artwork));
+                }
             } catch(Exception e){note=e.Message;}
-            finally{if(!IsDisposed)SetBusy(false,note);}
+            finally{if(!IsDisposed){SetBusy(false,note);paper.Focus();}}
         }
-        void ApplyLogo(BackLogo logo){movingLines=false;Alter(b=>{b.Logo=logo;b.LogoOffset=PointF.Empty;},false);}
+        void ApplyLogo(BackLogo logo){movingLines=false;Alter(b=>b.Place(logo),false);}
         void ResetLines() {
             movingLines=scene.Plan.Cut;
             Alter(b=>{b.OmitCut=false;b.CutOffset=PointF.Empty;b.Rotation=0;},true);
@@ -334,7 +340,7 @@ namespace StickerSheet {
             });
         }
         void SizeLogo(int direction) {
-            var changes=Targets().Select(i=>new {Item=scene.Plan.Copies[i],Size=scene.StepLogoSize(i,step*direction)})
+            var changes=Targets().Select(i=>new {Item=scene.Plan.Copies[i],Size=scene.StepLogoSize(i,direction)})
                 .Where(c=>c.Size!=c.Item.LogoScale).ToArray();
             if(changes.Length==0)return;
             movingLines=false;
@@ -356,14 +362,6 @@ namespace StickerSheet {
             sizing=false;
             if(!IsDisposed && !Disposing)paper.Invalidate();
         }
-        void SetFrontAngle(decimal value) {
-            if(selected.Count==0)return;
-            Edit(delegate{foreach(int i in selected)scene.SetAngle(i,(double)value);});
-        }
-        void Turn(double degrees) {
-            if(selected.Count==0)return;
-            Edit(delegate{foreach(int i in selected)scene.SetAngle(i,scene.Poses[i][1]+degrees);});
-        }
         void RestoreFront() {
             Edit(delegate{foreach(int i in Targets())scene.Poses[i]=(double[])scene.Initial[i].Clone();});
         }
@@ -378,7 +376,7 @@ namespace StickerSheet {
                 else foreach(int i in selected) {
                     var copy=scene.Plan.Copies[i];
                     if(cuts)copy.OmitCut=true;
-                    else if(copy.Logo!=null){copy.Logo=null;copy.LogoOffset=PointF.Empty;}
+                    else if(copy.Logo!=null)copy.Place(null);
                 }
                 // A held key must not delete the next item or the other layer.
                 selected.Clear();knobVisible=false;
@@ -406,7 +404,7 @@ namespace StickerSheet {
         }
         protected override bool ProcessCmdKey(ref Message msg,Keys key) {
             if(scene!=null && !Busy && dragging==Drag.None) {
-                if(key==Keys.Delete && !sizing && !angle.ContainsFocus && !tileAngle.ContainsFocus &&
+                if(key==Keys.Delete && !sizing && !tileAngle.ContainsFocus &&
                     !rotation.ContainsFocus && !force.ContainsFocus && !speed.ContainsFocus && !passes.ContainsFocus) {
                     DeleteSelection();return true;
                 }
@@ -430,7 +428,6 @@ namespace StickerSheet {
         // this view is actually painted. Sheet editing never rasterizes a back.
         double zoom=1;
         PointF pan;
-        bool stale=true;
         Point Midpoint(){return new Point(paper.Width/2,paper.Height/2);}
         float ScaleInches {
             get{return (float)(zoom*Math.Max(1,Math.Min((paper.Width-32)/scene.W,(paper.Height-32)/scene.H)));}
@@ -443,8 +440,15 @@ namespace StickerSheet {
         }
         PointF Page(PointF p){var r=Box;return SheetScene.Pt((p.X-r.Left)/ScaleInches,(p.Y-r.Top)/ScaleInches);}
         PointF Pixel(PointF p){var r=Box;return SheetScene.Pt(r.X+p.X*ScaleInches,r.Y+p.Y*ScaleInches);}
-        void Redraw(){stale=true;paper.Invalidate();}
-        void FitView(){zoom=1;pan=PointF.Empty;zoomLabel.Text="100%";Redraw();}
+        // Keep at most one rendered bitmap per face. Changes to the draft
+        // retire both faces, while navigation and panning only need a repaint.
+        void ClearPages() {
+            if(image!=null)image.Dispose();
+            if(otherSide!=null)otherSide.Dispose();
+            image=otherSide=null;
+        }
+        void Redraw(){ClearPages();paper.Invalidate();}
+        void FitView(){zoom=1;pan=PointF.Empty;zoomLabel.Text="100%";paper.Invalidate();}
         void ClampPan() {
             if(scene==null)return;
             float w=Math.Max(0,(Box.Width-paper.Width)/2+18),h=Math.Max(0,(Box.Height-paper.Height)/2+18);
@@ -456,7 +460,7 @@ namespace StickerSheet {
             PointF at=Page(anchor);zoom=Math.Min(8,Math.Max(1,zoom*factor));
             pan=SheetScene.Add(pan,SheetScene.Sub(anchor,Pixel(at)));
             if(zoom<=1)pan=PointF.Empty;
-            zoomLabel.Text=Math.Round(zoom*100)+"%";ClampPan();Redraw();
+            zoomLabel.Text=Math.Round(zoom*100)+"%";ClampPan();
         }
         static RectangleF Between(PointF a,PointF b) {
             return RectangleF.FromLTRB(Math.Min(a.X,b.X),Math.Min(a.Y,b.Y),Math.Max(a.X,b.X),Math.Max(a.Y,b.Y));
@@ -468,14 +472,14 @@ namespace StickerSheet {
             try {
                 // Use a lighter raster while turning, moving or sizing. Mouse-up
                 // invalidates the canvas and restores the full-resolution frame.
-                bool interactive=sizing || ((dragging==Drag.Move || dragging==Drag.Rotate) && stepped);
+                bool interactive=sizing || ((dragging==Drag.Move || dragging==Drag.Rotate || dragging==Drag.Scale) && stepped);
                 int dpi=interactive?Math.Min(96,Math.Max(56,(int)ScaleInches)):
                     Math.Min(230,Math.Max(96,(int)(ScaleInches*1.35)));
                 // Reuse the current render during an interactive resize. An
                 // actual edit still redraws immediately, even during resizing.
-                if(stale || image==null || (!StretchPreview && image.Width!=(int)Math.Round(dpi*scene.W))) {
+                if(image==null || (!StretchPreview && image.Width!=(int)Math.Round(dpi*scene.W))) {
                     var next=scene.Preview(back,dpi,token);
-                    if(image!=null)image.Dispose();image=next;stale=false;
+                    if(image!=null)image.Dispose();image=next;
                 }
                 g.SmoothingMode=SmoothingMode.AntiAlias;
                 g.InterpolationMode=StretchPreview || interactive?InterpolationMode.NearestNeighbor:
@@ -520,7 +524,10 @@ namespace StickerSheet {
                         var rect=Rectangle.Round(Between(start,last));
                         g.FillRectangle(fill,rect);outline.DashStyle=DashStyle.Dash;
                         g.DrawRectangle(outline,rect);
-                    } else if(PositionHandle(bounds))PaintRotationHandle(g);
+                    } else if(PositionHandle(bounds)) {
+                        if(!back)PaintResizeFrame(g);
+                        PaintRotationHandle(g);
+                    }
                 }
             } catch(OperationCanceledException){} catch(Exception ex) {
                 TextRenderer.DrawText(g,"Cannot draw this sheet. "+ex.GetBaseException().Message,Font,
@@ -630,6 +637,7 @@ namespace StickerSheet {
         }
         float KnobRadius {get{return Math.Max(10f,rail.Width*11f/296f);}}
         PointF knob,stem,rotationCenter;
+        RectangleF selectionArea,resizeFrame;
         bool knobVisible;
         // Handle coordinates are device pixels. Use the same geometry for
         // drawing and hit testing, even when only part of the sheet is visible.
@@ -652,6 +660,26 @@ namespace StickerSheet {
             PointF a=Pixel(bounds.Location),b=Pixel(new PointF(bounds.Right,bounds.Bottom));
             float margin=KnobRadius+3,tail=KnobRadius*2.35f;
             if(b.X<0 || a.X>paper.Width || b.Y<0 || a.Y>paper.Height)return false;
+            if(!back) {
+                selectionArea=bounds;
+                resizeFrame=Between(a,b);
+                // Give even very small stickers separate corner targets and
+                // leave their centers free for moving. Scale the actual bounds,
+                // never this padded overlay.
+                float pad=KnobRadius*.27f;
+                resizeFrame.Inflate(Math.Max(pad,KnobRadius-resizeFrame.Width/2),
+                    Math.Max(pad,KnobRadius-resizeFrame.Height/2));
+                a=resizeFrame.Location;b=new PointF(resizeFrame.Right,resizeFrame.Bottom);
+                // Tall selections can occupy both the top and bottom margins.
+                // Put the turn handle beside them to keep all four corners free.
+                if(a.Y-tail<margin && b.Y+tail>paper.Height-margin &&
+                    (b.X+tail<=paper.Width-margin || a.X-tail>=margin)) {
+                    bool right=b.X+tail<=paper.Width-margin;
+                    stem=new PointF(right?b.X:a.X,Math.Max(margin,Math.Min(paper.Height-margin,(a.Y+b.Y)/2)));
+                    knob=new PointF(stem.X+(right?tail:-tail),stem.Y);
+                    knobVisible=true;return true;
+                }
+            }
             float x=Math.Max(margin,Math.Min(paper.Width-margin,(a.X+b.X)/2));
             bool bottom=a.Y-tail<margin && b.Y+tail<=paper.Height-margin;
             float y=bottom?b.Y:a.Y;
@@ -659,6 +687,57 @@ namespace StickerSheet {
             knob=new PointF(x,Math.Max(margin,Math.Min(paper.Height-margin,y+(bottom?tail:-tail))));
             knobVisible=true;return true;
         }
+        // Low bit is right, high bit is bottom. XOR with 3 gives the
+        // opposite corner, which remains stationary throughout a resize.
+        static PointF Corner(RectangleF r,int index) {
+            return new PointF((index&1)==0?r.Left:r.Right,(index&2)==0?r.Top:r.Bottom);
+        }
+        void PaintResizeFrame(Graphics g) {
+            float unit=KnobRadius/11f,half=5*unit;
+            var r=resizeFrame;
+            using(var halo=new Pen(Color.White,3.5f*unit))
+            using(var line=new Pen(SelectionColor,1.9f*unit)) {
+                g.DrawRectangle(halo,r.X,r.Y,r.Width,r.Height);
+                line.DashStyle=DashStyle.Dot;
+                g.DrawRectangle(line,r.X,r.Y,r.Width,r.Height);
+                line.DashStyle=DashStyle.Solid;
+                for(int i=0;i<4;i++) {
+                    var p=Corner(r,i);
+                    var square=new RectangleF(p.X-half,p.Y-half,2*half,2*half);
+                    g.FillRectangle(Brushes.White,square);
+                    g.DrawRectangle(halo,square.Left,square.Top,square.Width,square.Height);
+                    g.DrawRectangle(line,square.Left,square.Top,square.Width,square.Height);
+                }
+            }
+            if(dragging==Drag.Scale && stepped) {
+                // Show the real width and height of the selected cut outlines,
+                // independent of zoom and screen padding.
+                string size=String.Format("{0:0.000} \u00d7 {1:0.000} in",selectionArea.Width,selectionArea.Height);
+                var text=TextRenderer.MeasureText(g,size,bold);
+                int pad=(int)Math.Ceiling(4*unit),gap=4*pad;
+                int w=text.Width+2*pad,h=text.Height+2*pad;
+                var p=Point.Round(Corner(r,resizeCorner));
+                bool left=(resizeCorner&1)==0,above=(resizeCorner&2)==0;
+                if(left?p.X-gap-w<0:p.X+gap+w>paper.Width)left=!left;
+                if(above?p.Y-gap-h<0:p.Y+gap+h>paper.Height)above=!above;
+                int x=Math.Max(0,Math.Min(paper.Width-w,p.X+(left?-gap-w:gap)));
+                int y=Math.Max(0,Math.Min(paper.Height-h,p.Y+(above?-gap-h:gap)));
+                var label=new Rectangle(x,y,w,h);
+                using(var fill=new SolidBrush(SelectionColor))g.FillRectangle(fill,label);
+                TextRenderer.DrawText(g,size,bold,label,Color.White,TextFormatFlags.HorizontalCenter |
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            }
+        }
+        int CornerHit(Point p) {
+            if(back || !knobVisible || selected.Count==0)return -1;
+            float hit=KnobRadius*.75f;
+            for(int i=0;i<4;i++) {
+                var q=Corner(resizeFrame,i);
+                if(Math.Abs(q.X-p.X)<=hit && Math.Abs(q.Y-p.Y)<=hit)return i;
+            }
+            return -1;
+        }
+        static Cursor CornerCursor(int i){return i==0 || i==3?Cursors.SizeNWSE:Cursors.SizeNESW;}
         void PaintRotationHandle(Graphics g) {
             float r=KnobRadius;
             bool turning=dragging==Drag.Rotate && byHandle;
@@ -681,22 +760,42 @@ namespace StickerSheet {
             double x=p.X-knob.X,y=p.Y-knob.Y,r=KnobRadius+3;
             return knobVisible && x*x+y*y<=r*r;
         }
-        enum Drag {None,Pan,Marquee,Move,Rotate}
+        enum Drag {None,Pan,Marquee,Move,Rotate,Scale}
         Drag dragging;
         Point start,last;
         Keys modifiers;
         bool movingLines,stepped,byHandle;
-        PointF pivot;
+        PointF pivot,diagonal;
+        int resizeCorner;
+        double minFactor,maxFactor;
+        void BeginHandleDrag() {
+            if(!LocateHandle())return;
+            if(OnHandle(start)) {
+                byHandle=true;pivot=rotationCenter;dragging=Drag.Rotate;paper.Cursor=Cursors.Hand;
+                return;
+            }
+            resizeCorner=CornerHit(start);
+            if(resizeCorner<0)return;
+            pivot=Corner(selectionArea,resizeCorner^3);
+            diagonal=SheetScene.Sub(Pixel(Corner(selectionArea,resizeCorner)),Pixel(pivot));
+            minFactor=0;maxFactor=Double.MaxValue;
+            foreach(int i in selected) {
+                var shape=scene.Shape(i);
+                double size=Math.Max(shape.width,shape.height)/SheetScene.Mm;
+                double scale=scene.Scale(i);
+                minFactor=Math.Max(minFactor,Math.Max(.01,.1/size)/scale);
+                maxFactor=Math.Min(maxFactor,Math.Min(100,Math.Max(scene.W,scene.H)/size)/scale);
+            }
+            minFactor=Math.Min(1,minFactor);maxFactor=Math.Max(1,maxFactor);
+            dragging=Drag.Scale;paper.Cursor=CornerCursor(resizeCorner);
+        }
         void StartDrag(object sender,MouseEventArgs e) {
             if(scene==null || Busy || dragging!=Drag.None)return;
             paper.Focus();last=start=e.Location;stepped=false;
             modifiers=ModifierKeys;byHandle=false;
             if(e.Button==MouseButtons.Middle)dragging=Drag.Pan;
-            else if(e.Button==MouseButtons.Left && (modifiers&(Keys.Control|Keys.Shift))==0 &&
-                    LocateHandle() && OnHandle(start)) {
-                byHandle=true;pivot=rotationCenter;dragging=Drag.Rotate;paper.Cursor=Cursors.Hand;
-            }
-            else {
+            else if(e.Button==MouseButtons.Left && (modifiers&(Keys.Control|Keys.Shift))==0)BeginHandleDrag();
+            if(dragging==Drag.None) {
                 bool line;int hit=Hit(Page(start),out line);
                 if(hit<0) {
                     if(e.Button!=MouseButtons.Left)return;
@@ -714,12 +813,28 @@ namespace StickerSheet {
             paper.Capture=true;
         }
         void WhileDrag(object sender,MouseEventArgs e) {
-            if(dragging==Drag.None){paper.Cursor=OnHandle(e.Location)?Cursors.Hand:Cursors.Cross;return;}
+            if(dragging==Drag.None) {
+                int corner=CornerHit(e.Location);
+                paper.Cursor=OnHandle(e.Location)?Cursors.Hand:corner<0?Cursors.Cross:CornerCursor(corner);
+                return;
+            }
             if(scene==null || last==e.Location)return;
             if(!stepped && Math.Abs(e.X-start.X)+Math.Abs(e.Y-start.Y)<3)return;
             var d=SheetScene.Sub(Page(e.Location),Page(last));
             if(dragging==Drag.Pan) {
                 pan=SheetScene.Add(pan,new PointF(e.X-last.X,e.Y-last.Y));ClampPan();
+            } else if(dragging==Drag.Scale) {
+                // Project the mouse displacement onto the original diagonal.
+                // One factor preserves aspect ratios, relative positions and
+                // angles, including when the group mixes rotated designs.
+                double x=diagonal.X,y=diagonal.Y;
+                double factor=1+((e.X-start.X)*x+(e.Y-start.Y)*y)/Math.Max(1e-9,x*x+y*y);
+                factor=Math.Max(minFactor,Math.Min(maxFactor,factor));
+                if(!stepped && factor==1)return;
+                if(!stepped)SaveStep();
+                var original=past[past.Count-1].Poses;
+                foreach(int i in selected)scene.Resize(i,original[i],pivot,factor);
+                Redraw();
             } else if(dragging==Drag.Move || dragging==Drag.Rotate) {
                 if(!stepped)SaveStep();
                 if(dragging==Drag.Rotate)RotateDrag(e.Location);

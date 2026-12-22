@@ -13,7 +13,6 @@ import math
 from functools import lru_cache
 
 import numpy as np
-from PIL import Image, ImageDraw
 
 import studio3 as s
 import offset
@@ -26,18 +25,20 @@ import retouch
 _last_fit = None
 
 
-def _smooth(points, strength, offset):
+def _smooth(points, strength, offset, *, automatic=False):
     """Periodic Gaussian on equal-length samples, with a bounded displacement."""
     span = np.r_[0., np.cumsum(np.linalg.norm(np.roll(points, -1, axis=0) - points, axis=1))]
     count = max(36, int(math.ceil(span[-1] / .032)))
     pitch = span[-1] / count
     z = points[:, 0] + 1j * points[:, 1]
     base = np.interp(np.arange(count) * pitch, span, np.r_[z, z[0]])
-    sigma = min(.62 * strength, span[-1] / 20)
+    sigma = s.SMOOTH_GAIN * min(.62 * strength, span[-1] / 20)
     width = max(1, math.ceil(3.5 * sigma / pitch))
     weights = np.exp(-.5 * (np.arange(-width, width+1) * pitch / sigma)**2)
-    # Keep sharp printed corners and narrow connections inside the kiss cut.
-    limit = min(.29, .45 * offset)
+    limit = s.SMOOTH_GAIN * min(.29, .45 * offset)
+    if automatic:
+        # The automatic fit must still enclose printed tips at small offsets.
+        limit = min(limit, .45 * offset)
     kernel = weights / weights.sum()
     if s.rust_contour:
         points = s.rust_contour.smooth(base, kernel, limit)
@@ -49,34 +50,54 @@ def _smooth(points, strength, offset):
     return np.column_stack((z.real, z.imag))
 
 
-def _initial(im, art_mm, overall_mm, inner_mm, outer_mm, tolerance, bridge, smoothness):
+def _initial(im, art_mm, overall_mm, inner_mm, outer_mm, tolerance, bridge, smoothness, detect_gaps=False):
     if smoothness <= 50:
-        # Preserve the original generator exactly at the default midpoint.
         tol = tolerance if smoothness == 50 else tolerance * (.36 + .64 * smoothness/50)
-        return s._fitted_sticker(im, art_mm, overall_mm, inner_mm, outer_mm, tol, bridge)
-    strength = (smoothness-50)/50
-    # At the minimum offset there is little room for the combined error
-    # of the initial blur, cubic fit and a later redraw near printed tips.
-    tol = min(.1, inner_mm*.22, outer_mm*.28, tolerance * (1 + strength))
+        if not detect_gaps:
+            return s._fitted_sticker(im, art_mm, overall_mm, inner_mm, outer_mm, tol, bridge)
+    else:
+        tol = tolerance * (1 + (smoothness-50)/50)
+    # Smooth newly detected boundaries once before offsetting. Replaying a
+    # separate Smooth All command here would also change later user edits.
+    strength = smoothness/100 if detect_gaps else (smoothness-50)/50
+    tol = min(.1, inner_mm*.22, outer_mm*.28, tol)
     diameter = bridge*25.4 + max(.12, 2.5*tol)
     pitch = art_mm/max(im.size)
     width, height = im.width*pitch, im.height*pitch
     links = s._support_anchors(im, width, height, diameter)
-    raw = s._trace_inner(im, width, height, links, diameter, inner_mm)
-    blue0 = s.fit_outline(_smooth(raw, strength, inner_mm), tol)
+    def fit_ring(path):
+        if strength:
+            path = _smooth(path, strength, inner_mm, automatic=True)
+        return s.fit_outline(path, tol)
+    paths = s._trace_inner(im, width, height, links, diameter, inner_mm, interiors=detect_gaps)
+    blue0 = fit_ring(paths[0] if detect_gaps else paths)
     red0 = s._parallel_outline(blue0, min(.022 + .015*strength, tol), outer_mm)
     blue, red = s._cut_families(blue0, red0, outer_mm)
+    if detect_gaps:
+        first = len(blue)
+        refs = {}
+        for raw in paths[1:]:
+            if len(raw)<3 or np.ptp(raw,axis=0).min() < s.self_gap_mm()-.002:
+                continue
+            try:
+                candidate = fit_ring(raw)
+            except ValueError:
+                continue
+            if s._safe_hole(candidate, blue[0], blue[1:], refs=refs):
+                blue.append(candidate)
+        if len(blue)>first:
+            offset.add_insets(blue, red, outer_mm, offset._ring(blue[0]), first=first)
     corrected = [blue[0] is not blue0, red[0] is not red0]
     return float(width), float(height), blue, red, links, corrected
 
 
-def _base(im, art_mm, overall_mm, inner_mm, outer_mm, tolerance, bridge, smoothness):
+def _base(im, art_mm, overall_mm, inner_mm, outer_mm, tolerance, bridge, smoothness, detect_gaps=False):
     global _last_fit
     key = (im.size, hashlib.blake2b(im.getchannel('A').tobytes(), digest_size=16).digest(),
-           art_mm, overall_mm, inner_mm, outer_mm, tolerance, bridge, smoothness, s.trim_thou())
+           art_mm, overall_mm, inner_mm, outer_mm, tolerance, bridge, smoothness, s.trim_thou(), detect_gaps)
     entry = _last_fit
     if entry is None or entry[0] != key:
-        base = _initial(im, art_mm, overall_mm, inner_mm, outer_mm, tolerance, bridge, smoothness)
+        base = _initial(im, art_mm, overall_mm, inner_mm, outer_mm, tolerance, bridge, smoothness, detect_gaps)
         entry = key, base
         _last_fit = entry
     return entry
@@ -162,7 +183,7 @@ def _deform(nodes, center, move, radius):
     return handles.view(np.float64).reshape(-1, 6).tolist()
 
 
-def _validate_ink(im, width, height, families, protected=None):
+def _validate_ink(im, width, height, families):
     """Intersect the final outline with scanlines through opaque pixel centers.
 
     Ordinary rasterization can mark an entire edge pixel as covered even
@@ -170,28 +191,20 @@ def _validate_ink(im, width, height, families, protected=None):
     consecutive crossings, counting a shared endpoint only once.
     """
     visible = np.asarray(im.getchannel('A')) >= 128
-    if protected is not None:
-        # User-painted cutouts deliberately pass through the printed image.
-        # Only uncut ink is protected for later drags. Keep the actual image
-        # intact for the proof and the bitmap stored in the Studio file.
-        w,h,paths = protected
-        retained = Image.new('1',im.size)
-        draw = ImageDraw.Draw(retained)
-        for j,nodes in enumerate(paths):
-            poly = s.flatten_outline(nodes,.003)*[im.width/w,im.height/h]
-            points = list(map(tuple,poly.tolist()))
-            draw.polygon(points,fill=int(j==0))
-            draw.line(points+[points[0]],fill=0,width=max(3,round(.06*im.width/w)),joint='curve')
-        visible &= np.asarray(retained)
     scale = np.array([im.width/width, im.height/height])
     for family in families:
         for j, nodes in enumerate(family):
-            if j and protected is not None:
-                # Painted holes are explicitly allowed over ink. Moving
-                # their rim still has to pass all spacing and join checks.
-                continue
             poly = s.flatten_outline(nodes, .001)*scale - .5
-            start = np.clip(np.ceil(poly[:, 1]).astype(int), 0, im.height)
+            ink = visible
+            if j:
+                # A cutout cannot affect any pixel outside its own bounds.
+                lo = np.maximum(0, np.floor(poly.min(axis=0)).astype(int))
+                hi = np.minimum(im.size, np.ceil(poly.max(axis=0)).astype(int)+1)
+                if np.any(lo >= hi):
+                    continue
+                ink = visible[lo[1]:hi[1], lo[0]:hi[0]]
+                poly -= lo
+            start = np.clip(np.ceil(poly[:, 1]).astype(int), 0, ink.shape[0])
             stop = np.roll(start, -1)
             count = np.abs(stop-start)
             edge = np.repeat(np.arange(len(poly)), count)
@@ -199,12 +212,12 @@ def _validate_ink(im, width, height, families, protected=None):
             x0, y0 = poly[edge].T
             x1, y1 = poly[(edge+1) % len(poly)].T
             x = np.ceil(x0 + (y-y0)*(x1-x0)/(y1-y0)).astype(int)
-            mask = np.zeros(visible.shape, dtype=np.uint8)
-            valid = x < im.width
+            mask = np.zeros(ink.shape, dtype=np.uint8)
+            valid = x < ink.shape[1]
             np.bitwise_xor.at(mask, (y[valid], np.maximum(0, x[valid])), 1)
             np.bitwise_xor.accumulate(mask, axis=1, out=mask)
-            if np.any(visible & (mask == bool(j))):
-                raise ValueError('A cut enters the artwork. Undo the move or increase the inner outline.')
+            if np.any(ink & (mask == bool(j))):
+                raise ValueError('A generated cut enters the artwork. Increase the inner outline or reduce smoothness.')
 
 
 def _repair(family, name):
@@ -223,7 +236,7 @@ def _trim_folds(poly, name):
 
     At a crossing retain the larger arc only when the other arc is below
     the existing pocket threshold. Reject ambiguous large loops. The final
-    artwork, bridge and clearance checks still apply to the repaired fit.
+    bridge and clearance checks still apply to the repaired fit.
     """
     def cross(a, b):
         return a[0]*b[1]-a[1]*b[0]
@@ -276,7 +289,7 @@ def _trim_folds(poly, name):
 
 def _redraw(family, name, smoothness, tolerance, margin):
     # Each new preview replays all preceding redraws. Cache by exact cubic
-    # coordinates in mm. Clearances and artwork still get checked every time.
+    # coordinates in mm. Clearances still get checked every time.
     rings = tuple(np.asarray(path,dtype=np.float64).tobytes() for path in family)
     fitted = _refit(rings,name,smoothness,tolerance,margin,s.trim_thou())
     return [np.frombuffer(path,dtype=np.float64).reshape(-1,6).tolist() for path in fitted]
@@ -352,6 +365,15 @@ def _commands(edits):
                 raise ValueError
             if target not in ('blue','red','both') or type(redraw) is not bool or type(guard) is not bool:
                 raise ValueError
+            brush = op.get('brush')
+            if brush is not None:
+                # Raster erasures are handled before replaying contour edits.
+                r, xy = float(brush['r']), tuple(map(float, brush['xy']))
+                if (not local or strokes is not None or brush['mode'] != 'smooth' or
+                        not 0 < r <= 10000 or not xy or len(xy)%2 or not all(map(math.isfinite,xy))):
+                    raise ValueError
+                commands.append(('brush',(target,strength,(r,xy))))
+                continue
             if strokes is not None:
                 if not strokes or not redraw or guard or target!='both':
                     raise ValueError
@@ -376,7 +398,7 @@ def _commands(edits):
                 commands.append(('follow' if follow else 'move',target,x,y,dx,dy,r))
         except (ValueError, TypeError, KeyError, AttributeError):
             raise ValueError('Invalid contour edit. Undo or reset the affected edits.') from None
-    # An eraser removes paint regardless of which Redraw applied it.
+    # Legacy erase entries remove paint regardless of which Redraw applied it.
     # Associate its mask with earlier intersecting batches before caching.
     # Consequently Undo can reuse the old checkpoint and a new erase cannot.
     erasers=[]
@@ -408,11 +430,11 @@ def _copy(state):
     return w,h,list(blue),list(red),list(links),list(corrected)
 
 
-def _attempt(base, moves, redraw, spec, coupled=False, local_moves=None):
+def _attempt(base, moves, redraw, spec, coupled=False, local_moves=None, brush=None, automatic=False,
+             detect_gaps=False):
     """Check one complete candidate without mutating the last accepted contours."""
-    im,overall_mm,inner_mm,outer_mm,tolerance,bridge,smoothness,*options,enabled = spec
-    protected,paired = options or (None,False)
-    follow = any(m[0]=='follow' for m in moves) or (paired and redraw=='both' and not moves)
+    im,overall_mm,inner_mm,outer_mm,tolerance,bridge,smoothness,paired,enabled = spec
+    follow = any(m[0]=='follow' for m in moves) or (paired and redraw=='both' and not moves and brush is None)
     draw_blue, draw_red = enabled
     width, height, blue, red, links, corrected = _copy(base)
     scale = max(width, height)
@@ -434,8 +456,13 @@ def _attempt(base, moves, redraw, spec, coupled=False, local_moves=None):
         family = families[k]
         selected = k==0 if follow else enabled[k]
         if selected and redraw in (name,'both'):
-            if local_moves is not None:
-                family[:] = retouch.refit(family,name,local_moves,scale,smoothness,min(inner_mm,outer_mm))
+            if brush is not None:
+                smoothed = retouch.smooth_stroke(family,brush,scale,smoothness,min(inner_mm,outer_mm),_smooth)
+                if all(a is b for a,b in zip(family,smoothed)):
+                    continue
+                family[:] = smoothed
+            elif local_moves is not None:
+                family[:] = retouch.refit(family,name,local_moves,scale,smoothness,min(inner_mm,outer_mm),_smooth)
             else:
                 family[:] = _redraw(family,name,smoothness,tolerance,min(inner_mm,outer_mm))
             corrected[k] = changed[k] = True
@@ -443,7 +470,9 @@ def _attempt(base, moves, redraw, spec, coupled=False, local_moves=None):
             updated = _repair(family,name)
             corrected[k] |= updated[0] is not family[0]
             family[:] = updated
-    if smoothness == 50 and not any(changed):
+    if brush is not None and not any(changed):
+        return base
+    if smoothness == 50 and not any(changed) and not detect_gaps:
         return width,height,blue,red,links,corrected
     # Keep a conservative packing envelope even without an outer cut.
     if follow:
@@ -466,9 +495,7 @@ def _attempt(base, moves, redraw, spec, coupled=False, local_moves=None):
                 for family, active in ((blue, draw_blue), (red, draw_red)):
                     # Resizing affects both same-ring returns and spacing from
                     # retained pockets to the rest of the same toolpath.
-                    if active and (s._cut_contact(family[0]) is not None or any(
-                            not s._safe_hole(hole,family[0],family[1:i])
-                            for i,hole in enumerate(family[1:],1))):
+                    if active and (s._cut_contact(family[0]) is not None or not s._safe_holes(family)):
                         raise ValueError(f'A cut returns within {s.trim_thou()/1000:.3f} in. Shorten the drag or increase overall size.')
     # Check after final sizing. Leave 40% of the selected outer offset,
     # capped at 0.010 in, plus the chord error of both flattened curves.
@@ -478,12 +505,13 @@ def _attempt(base, moves, redraw, spec, coupled=False, local_moves=None):
     if links:
         before = len(blue)
         blue, red, _ = s._finish_joins(blue, red, links, bridge, im, width, height, draw_blue, draw_red,
-                                      painted=protected is not None)
+                                      edited=not automatic, detect_gaps=detect_gaps)
         if draw_blue and draw_red and len(blue)<before and len(red)>1 and not _nested(blue,red,separation):
             raise ValueError('An outer pocket would cut through the inner sticker.')
-    active = [family for family, on in ((blue, draw_blue), (red, draw_red)) if on]
-    if active and (not links or any(changed)):
-        _validate_ink(im, width, height, active,protected)
+    # Join validation checks automatic ink coverage when there are links.
+    # Every edited curve is allowed to pass through printed artwork.
+    if automatic and not links and any(enabled):
+        _validate_ink(im, width, height, [f for f,on in zip((blue,red),enabled) if on])
     return width, height, blue, red, links, corrected
 
 
@@ -493,7 +521,7 @@ def _constrain(base, move, unlocked, spec, tried=False):
     First try a wider, shared brush, then search along the original drag.
     A brush wider than 1.5 times the displacement bounds the smoothstep
     gradient below one, preventing local orientation reversal. Every result
-    still has to pass the physical artwork, cut and bridge checks.
+    still has to pass the spacing and connection checks.
     """
     if not tried:
         try:
@@ -582,8 +610,7 @@ def _restore_outer(base,new,brushes,overall,margin):
                 if len(path)==len(before) and np.allclose(path,before,atol=1.e-10,rtol=0):
                     paths[i]=before
     for paths in (core,candidate):
-        if s._cut_contact(paths[0]) is not None or any(not s._safe_hole(path,paths[0],paths[1:i])
-            for i,path in enumerate(paths[1:],1)):
+        if s._cut_contact(paths[0]) is not None or not s._safe_holes(paths):
             return new
     if not _nested(core,candidate):
         return new
@@ -601,72 +628,59 @@ def _paint(state, strokes, spec, local=False):
     from paint import apply
     im,overall,_,outer_mm,_,bridge,smooth = spec[:7]
     w,h,original,old_outer,anchors,_ = _copy(state)
-    supports = ()
-    for attempt in range(2):
-        body = apply(original,w,h,supports+strokes,smooth,local=local)
-        if body==original:
-            return state
-        result = offset.follow((w,h,body,old_outer,anchors,[True,True]),overall,outer_mm)
-        if local:
-            result = _restore_outer(state,result,supports+strokes,overall,outer_mm)
-        width,height,inner,outer,links,_ = result
-        if not _nested(inner,outer):
-            raise ValueError('The painted curves overlap. Enlarge the painted area or move it away from the edge.')
-        if not links:
-            return result
-        try:
-            s._finish_joins(inner,outer,links,bridge,im,width,height,painted=True)
-            return result
-        except ValueError as exc:
-            error = 'Paint would weaken a join. Move the stroke away from the join, shorten the extension or increase sticker size.'
-            if attempt or width>=w-.001:
-                raise ValueError(error) from exc
-            # A long tab can shrink every existing join as the sticker is
-            # fitted back to its fixed size. Reinforce only the affected
-            # bridges *before* repainting, so Exclude always takes priority.
-            wall = s._CheckRing(s.flatten_outline(inner[0],.001))
-            holes = [s._CheckRing(s.flatten_outline(n,.001)) for n in inner[1:]]
-            radius = .5*bridge*25.4+.10
-            span = max(width,height)
-            for a,b in links:
-                spine = s._CheckRing(np.array([a,(a+b)*.5,b]))
-                if any(s._check_distance(hole,spine,radius+.01)<radius for hole in holes):
-                    raise ValueError(error) from exc
-                if s._check_distance(wall,spine,radius+.01)<radius:
-                    supports += (('include',radius/span,tuple(np.r_[a,b]/span)),)
-            if not supports:
-                raise ValueError(error) from exc
+    body = apply(original,w,h,strokes,smooth,local=local)
+    if body==original:
+        return state
+    result = offset.follow((w,h,body,old_outer,anchors,[True,True]),overall,outer_mm)
+    if local:
+        result = _restore_outer(state,result,strokes,overall,outer_mm)
+    width,height,inner,outer,links,_ = result
+    if not _nested(inner,outer):
+        raise ValueError('The painted curves overlap. Enlarge the painted area or move it away from the edge.')
+    if links:
+        s._finish_joins(inner,outer,links,bridge,im,width,height,edited=True)
+    return result
 
 
 def fit(im, art_mm, overall_mm, inner_mm, outer_mm, tolerance, bridge,
-        smoothness=50, edits=None, draw_blue=True, draw_red=True):
+        smoothness=50, edits=None, draw_blue=True, draw_red=True, *, detect_gaps=False):
     """Return the same six fields as studio3._fitted_sticker for preview or export."""
     if not isinstance(smoothness, (float, int)) or not 0 <= smoothness <= 100:
         raise ValueError('Smoothness must be between 0 and 100.')
     commands = _commands(edits)
     enabled = draw_blue,draw_red
     params = im,overall_mm,inner_mm,outer_mm,tolerance,bridge,smoothness
-    protected,paired = None,False
-    key, state = _base(im, art_mm, overall_mm, inner_mm, outer_mm, tolerance, bridge, smoothness)
+    paired = False
+    key, state = _base(im, art_mm, overall_mm, inner_mm, outer_mm, tolerance, bridge, smoothness, detect_gaps)
     start = 0
     for i in range(len(commands)-1,-1,-1):
         if commands[i][0] in ('move','follow'):
             continue
         prefix = key,enabled,commands[:i+1]
         if prefix in _checkpoints:
-            state,protected,paired = _checkpoints[prefix]
+            state,paired = _checkpoints[prefix]
             _checkpoints.move_to_end(prefix)
             start = i+1
             break
-    if not start and smoothness!=50:
-        state = _attempt(state,[],None,params+(enabled,))
+    if not start and (smoothness!=50 or detect_gaps):
+        state = _attempt(state,[],None,params+(paired,enabled),automatic=True,detect_gaps=detect_gaps)
     for i in range(start,len(commands)):
         if commands[i][0] in ('move','follow'):
             continue
         mode,target = commands[i]
-        spec = params+(protected,paired,enabled)
+        spec = params+(paired,enabled)
         moves = commands[start:i]
-        if mode in ('paint','local','smooth'):
+        if mode=='brush':
+            line,amount,brush = target
+            if moves:
+                state = _commit(state,moves,'guard','both',spec)
+                paired = moves[-1][0]=='follow'
+            strength = smoothness if amount is None else amount
+            selected = params[:-1]+(strength,paired,enabled)
+            result = _attempt(state,[],line,selected,brush=brush)
+            if result is not state:
+                state,paired = result,False
+        elif mode in ('paint','local','smooth'):
             target,amount,strokes=target
             if amount is None:
                 amount=smoothness
@@ -684,18 +698,17 @@ def fit(im, art_mm, overall_mm, inner_mm, outer_mm, tolerance, bridge,
                     # explicit action are eligible. Leave valid guarded curves
                     # in place when a new fit would compromise a clearance.
                     try:
-                        state = _attempt(state,[],target,selected+(protected,paired,enabled),local_moves=recent)
+                        state = _attempt(state,[],target,selected+(paired,enabled),local_moves=recent)
                     except ValueError:
                         pass
             if any(k!='erase' for k,r,xy in strokes):
-                result = _paint(state,strokes,selected+(protected,paired,enabled),local=mode=='local')
+                result = _paint(state,strokes,selected+(paired,enabled),local=mode=='local')
                 if result is not state:
                     state=result
-                    protected=state[:3]
                     paired=True
             if mode=='smooth':
                 # Global smoothing is explicit, including all retained holes.
-                state=_attempt(state,[],'both',selected+(protected,paired,enabled))
+                state=_attempt(state,[],'both',selected+(paired,enabled))
         else:
             state = _commit(state,moves,mode,target,spec)
             if moves:
@@ -703,9 +716,9 @@ def fit(im, art_mm, overall_mm, inner_mm, outer_mm, tolerance, bridge,
             if target!='both':
                 paired = False
         start = i+1
-        _checkpoints[key,enabled,commands[:start]] = state,protected,paired
+        _checkpoints[key,enabled,commands[:start]] = state,paired
         if len(_checkpoints)>96:
             _checkpoints.popitem(last=False)
     if start<len(commands):
-        state = _commit(state,commands[start:],'strict',None,params+(protected,paired,enabled))
+        state = _commit(state,commands[start:],'strict',None,params+(paired,enabled))
     return _copy(state)

@@ -1,4 +1,4 @@
-"""Boolean edits to the cut area only. Artwork pixels are never modified.
+"""Boolean edits to cut paths and separate, non-destructive artwork erasures.
 
 Brush strokes are round-ended polylines in normalized artwork coordinates.
 Trace the zero level of the union/difference of signed distance functions.
@@ -15,6 +15,62 @@ _SPLIT = ('Paint would leave separate pieces. Connect Include to the sticker '
           'or shorten the Exclude stroke.')
 _HOLE = ('A painted hole is too narrow or close to another edge. Use a wider '
          'brush or leave at least {:.3f} in of material around the hole.')
+
+
+def erases_art(op):
+    # Earlier saved paint arrays can contain an 'erase' command that restores
+    # cut geometry. Keep that history separate from the artwork eraser.
+    brush = op.get('brush') if isinstance(op, dict) else None
+    return isinstance(brush, dict) and brush.get('mode') == 'erase_art'
+
+
+def cut_edits(edits):
+    return [op for op in edits if not erases_art(op)]
+
+
+def erased(image, edits):
+    """Mask pixels at source resolution, keeping the original extent and paths."""
+    from PIL import Image
+    span = max(image.size)
+    result = image
+    for op in edits:
+        if not erases_art(op):
+            continue
+        brush = op['brush']
+        radius = float(brush['r'])
+        path = np.asarray(brush['xy'], dtype=float).reshape(-1, 2)
+        if not 0 < radius <= 10000 or not len(path) or not np.all(np.abs(path) <= 10000):
+            raise ValueError('Invalid artwork eraser stroke. Undo it and try again.')
+        # Pixel centers are half a sample inside the bitmap. Limit distance
+        # work to the affected rectangle and antialias the edge in one pixel.
+        path = path * span - .5
+        radius *= span
+        lo = np.maximum(0, np.floor(path.min(axis=0)-radius-1).astype(int))
+        hi = np.minimum(image.size, np.ceil(path.max(axis=0)+radius+1).astype(int))
+        if (lo >= hi).any():
+            continue
+        if result is image:
+            result = image.copy()
+        # Bound working memory for diagonal strokes on large photographs.
+        width = hi[0]-lo[0]
+        rows = max(1, 1_048_576//width)
+        for top in range(lo[1], hi[1], rows):
+            bottom = min(hi[1], top+rows)
+            field = np.full((bottom-top, width), 1., np.float32)
+            _stroke(field, 'exclude', radius, path-(lo[0], top))
+            if field.min() >= .5:
+                continue
+            # RGBA is unpremultiplied. Partial coverage decreases only alpha,
+            # avoiding a dark fringe when printed on white stock.
+            tile = np.array(result.crop((lo[0], top, hi[0], bottom)))
+            alpha = tile[:, :, 3]
+            field += .5
+            np.clip(field, 0., 1., out=field)
+            field *= alpha
+            alpha[:] = np.rint(field)
+            tile[alpha==0] = 0
+            result.paste(Image.fromarray(tile), (lo[0], top))
+    return result
 
 
 def _seed(polygons, rings, shape):
@@ -265,8 +321,10 @@ def apply(inner,width,height,strokes,smoothness,*,local=False):
     def fit(p,old):
         if old is not None:
             return old
+        # Keep the sample pitch and cubic precision stable. Increasing fit
+        # tolerance instead makes distant handles drift after local touchups.
         tolerance = min(.012+.00032*smoothness, .009*np.ptp(p,axis=0).min())
-        return s.fit_outline(p,max(.004,tolerance))
+        return s.fit_outline(p,max(.004,tolerance),smooth_gain=s.SMOOTH_GAIN)
 
     main = fit(loops[0][1],loops[0][2])
     result = [main] if loops[0][2] is not None else s.merge_close_runs(main)

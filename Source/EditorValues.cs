@@ -4,6 +4,18 @@ using System.Globalization;
 using System.Windows.Forms;
 
 namespace StickerSheet {
+    internal sealed class AggressionSlider : TrackBar {
+        internal AggressionSlider(ComboBox mode,Label title,Label readout) {
+            AccessibleName="Aggression";AccessibleDescription=Job.AggressionHelp;
+            AutoSize=false;TickStyle=TickStyle.None;Minimum=0;Maximum=100;LargeChange=5;Value=50;
+            readout.TextAlign=ContentAlignment.MiddleRight;
+            readout.Text=Value.ToString();
+            ValueChanged+=delegate{readout.Text=Value.ToString();};
+            EventHandler sync=delegate{Enabled=title.Enabled=readout.Enabled=mode.SelectedIndex>0;};
+            mode.SelectedIndexChanged+=sync;sync(this,EventArgs.Empty);
+        }
+    }
+
     // The UI works in decimal inches. The job format stores integer
     // thousandths so old projects, edits and cached previews stay exact.
     internal sealed class InchNumber : NumericUpDown {
@@ -44,6 +56,7 @@ namespace StickerSheet {
     internal sealed class EditorValues : Panel {
         readonly InchNumber inner=new InchNumber(),outer=new InchNumber();
         readonly NumericUpDown smooth=new NumericUpDown();
+        int appliedStrength;
         bool loading;
         public Action Changed;
         public EditorValues(Job design,ToolTip tips) {
@@ -51,7 +64,8 @@ namespace StickerSheet {
             Height=44;Width=980;
             AddSetting(inner,12,"Inner outline",Color.Firebrick,.005m,.250m,.005m,design.inner/1000m,tips);
             AddSetting(outer,341,"Outer outline",Color.FromArgb(25,78,195),.005m,.250m,.005m,design.outer/1000m,tips);
-            AddSetting(smooth,671,"Smoothness",Color.FromArgb(33,56,79),0,100,1,design.smoothness,tips);
+            appliedStrength=design.smoothness;
+            AddSetting(smooth,671,"Smoothness",Color.FromArgb(33,56,79),0,100,1,appliedStrength,tips);
         }
         void AddSetting(NumericUpDown box,int x,string title,Color color,decimal min,decimal max,decimal step,decimal initial,ToolTip tips) {
             var label=new Label{Text=title,ForeColor=color,TextAlign=ContentAlignment.MiddleLeft};
@@ -68,7 +82,7 @@ namespace StickerSheet {
             units.SetBounds(x+172+span,7,26,28);Controls.Add(units);
             if(!unit)units.Visible=false;
             string hint=unit ? String.Format("{0} spacing in inches. Steps of {1:0.000} in. Press Redraw to apply.",title,step) :
-                "Smooth applies this setting to the entire drawing. Redraw uses it only where you edited the curves. If only this slider changed, press Smooth.";
+                "Smooth uses this strength under the brush. Smooth all applies it to every outline. Redraw applies it to dragged areas.";
             foreach(Control c in new Control[]{label,rail,box,units}) {
                 tips.SetToolTip(c,hint);
                 c.AccessibleDescription=hint;
@@ -89,20 +103,23 @@ namespace StickerSheet {
         public bool SpacingPending(Job applied) {
             return !inner.Matches(applied.inner) || !outer.Matches(applied.outer);
         }
-        public bool SmoothPending(Job applied) {
-            int n;
-            return !Int32.TryParse(smooth.Text,out n) || n!=applied.smoothness;
-        }
-        public bool Pending(Job applied) {
-            return SpacingPending(applied) || SmoothPending(applied);
+        public int Strength {get{return (int)smooth.Value;}}
+        public bool SmoothPending {
+            get {
+                int n;
+                return !Int32.TryParse(smooth.Text,out n) || n!=appliedStrength;
+            }
         }
         public void ReadInto(Job target) {
             target.inner=inner.Thousandths;target.outer=outer.Thousandths;
-            target.smoothness=(int)smooth.Value;
+            target.smoothness=Strength;
         }
         public void Restore(Job active) {
             loading=true;
-            try {inner.Thousandths=active.inner;outer.Thousandths=active.outer;smooth.Value=active.smoothness;}
+            try {
+                inner.Thousandths=active.inner;outer.Thousandths=active.outer;
+                appliedStrength=active.smoothness;smooth.Value=appliedStrength;
+            }
             finally {loading=false;}
         }
     }

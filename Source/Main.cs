@@ -12,7 +12,7 @@ using System.Reflection;
 [assembly:AssemblyTitle("Sticker Sheet Maker")]
 [assembly:AssemblyDescription("Sticker sheets for Silhouette Studio")]
 [assembly:AssemblyProduct("Sticker Sheet Maker")]
-[assembly:AssemblyVersion("0.9.14.0")]
+[assembly:AssemblyVersion("0.9.17.0")]
 
 namespace StickerSheet {
     internal static class Program {
@@ -33,7 +33,8 @@ namespace StickerSheet {
         readonly ProgressBar progress=new ProgressBar {Maximum=1000,Style=ProgressBarStyle.Continuous};
         readonly GroupBox files=new GroupBox(), dims=new GroupBox(), layout=new GroupBox(), preview=new GroupBox();
         readonly CheckBox proof=new CheckBox {Text="Save a PNG sheet preview",Checked=true};
-        readonly ComboBox border=new ComboBox{ DropDownStyle=ComboBoxStyle.DropDownList };
+        readonly ComboBox edge=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList,AccessibleName="Edge Detection"};
+        readonly TrackBar aggression;
         readonly ComboBox pageSize=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,AccessibleName="Paper size"},
             markStyle=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,AccessibleName="Registration marks"};
         readonly Label sheetSummary;
@@ -46,14 +47,13 @@ namespace StickerSheet {
         readonly Button defaults=new Button(), reload=new Button(), browse=new Button(), chooseFolder=new Button(), outBrowse=new Button(),
             resetOutput=new Button(), showFolder=new Button(), open=new Button(), cancel=new Button(),
             saveSheet=new Button(), openStudio=new Button(), printCut=new Button();
-        readonly Button edit=new Button(), whole=new Button(), estimate=new Button();
+        readonly Button edit=new Button(), whole=new Button();
         readonly CheckBox drawBlue=new CheckBox {Checked=true}, drawRed=new CheckBox {Checked=true};
         readonly NumericUpDown smooth=new NumericUpDown();
         readonly EditStore editStore=new EditStore();
         readonly GroupBox blueGroup=new GroupBox(),redGroup=new GroupBox();
         readonly NumericUpDown[] blue={new NumericUpDown(),new NumericUpDown(),new NumericUpDown()};
         readonly NumericUpDown[] red={new NumericUpDown(),new NumericUpDown(),new NumericUpDown()};
-        readonly Label borderLabel;
         readonly CheckBox perimeter=new CheckBox {Text="Cut perimeter",Checked=true},
             dot=new CheckBox {Text="Alignment dot",Checked=true};
         readonly Label status=new Label { TextAlign=ContentAlignment.MiddleLeft, AutoEllipsis=true };
@@ -107,7 +107,7 @@ namespace StickerSheet {
         }
         void Dimension(string title,Color color,NumericUpDown box,int y,string unit,decimal min,decimal max,
                        decimal step,decimal value,int decimals,string tip) {
-            var label=Caption(dims,title,16,y,104,25,color); label.Font=strong;
+            var label=Caption(dims,title,16,y,100,25,color); label.Font=strong;
             tips.SetToolTip(label,tip);
             var rail=new PreviewSlider(this){AutoSize=false,TickStyle=TickStyle.None,Minimum=0,Maximum=(int)((max-min)/step),
                 SmallChange=1,LargeChange=1,Value=(int)((value-min)/step),AccessibleName=title+" slider"};
@@ -121,10 +121,6 @@ namespace StickerSheet {
             tips.SetToolTip(control,tip);
             foreach(Control child in control.Controls)tips.SetToolTip(child,tip);
             control.AccessibleDescription=tip;
-        }
-        void BorderTip() {
-            string text=(border.SelectedIndex==0?"Remove":"Keep")+" existing white border on sticker";
-            Tip(borderLabel,text);Tip(border,text);
         }
         string AutoLabel {
             get { return detectedRegistration=="classic"?"Auto   \u00b7   CAMEO 3 / 4 / 5":"Auto   \u00b7   CAMEO 5a"; }
@@ -228,6 +224,8 @@ namespace StickerSheet {
             int reserve=preview.Right-files.Right;
             int bottomMargin=height-log.Bottom;
             int wideFrom=2*columnGrowth+reserve;
+            // Keep the reserved width in the preview so the rear actions and
+            // status fit beside both view buttons at the wide breakpoint.
             Func<int,int> extraWidth=dx=>Math.Min(width/3,(dx-wideFrom)/3);
             // The left column grows with the window. Find the smallest wide
             // layout that fits this editor once, when it opens, using exactly
@@ -236,13 +234,13 @@ namespace StickerSheet {
                 int lo=wideFrom,hi=ClientSize.Width-width;
                 while(lo<hi) {
                     int mid=lo+(hi-lo)/2;
-                    int left=original[layout].Right+columnGrowth+reserve+extraWidth(mid)+gutter;
+                    int left=original[layout].Right+columnGrowth+extraWidth(mid)+gutter;
                     if(original[files].Right+mid-left<editor.Width)lo=mid+1;
                     else hi=mid;
                 }
                 return SizeFromClientSize(new Size(width+lo,editor.Height+original[files].Top+bottomMargin));
             };
-            border.Anchor=sheetSummary.Anchor=Wide;
+            edge.Anchor=sheetSummary.Anchor=Wide;
             Action arrange=delegate {
                 if(WindowState==FormWindowState.Minimized || closing)return;
                 int dx=Math.Max(reserve,ClientSize.Width-width),dy=Math.Max(0,ClientSize.Height-height);
@@ -250,9 +248,9 @@ namespace StickerSheet {
                 // side by side, give the preview the full height of the window.
                 bool wide=dx>=wideFrom;
                 int extra=wide?extraWidth(dx):0;
-                int leftGrowth=wide?columnGrowth+reserve+extra:
+                int leftGrowth=wide?columnGrowth+extra:
                     (dx-reserve)*columnGrowth/(2*columnGrowth);
-                int panelGrowth=wide?reserve+extra:dx;
+                int panelGrowth=wide?extra:dx;
                 int panelHeight=wide?Math.Min(height/2,dy*3/5):
                     Math.Min(Math.Max(dy*4/5,dy-height/6),Math.Max(height/3,dx-leftGrowth+gutter*6));
                 int spread=Math.Min(height/2,panelHeight);
@@ -331,7 +329,7 @@ namespace StickerSheet {
         }
         public MainWindow(string[] args) {
             SuspendLayout();
-            Font=body; Text="Sticker Sheet Maker 0.9.14";
+            Font=body; Text="Sticker Sheet Maker 0.9.17";
             Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             AutoScaleDimensions=new SizeF(96f,96f);AutoScaleMode=AutoScaleMode.Dpi;
             ClientSize=new Size(989+PreviewExtra,669); StartPosition=FormStartPosition.CenterScreen;
@@ -339,7 +337,7 @@ namespace StickerSheet {
             AllowDrop=true;
             Group(files,"Input / Output",14,9,961,122);
             Caption(files,"Input path",15,24,93,25,Ink);
-            Place(files,input,112,24,533,25,"Choose a PNG or WebP file, or a folder of images.").Anchor=Wide;
+            Place(files,input,112,24,533,25,"Choose a PNG, WebP or JPEG file, or a folder of images.").Anchor=Wide;
             input.AccessibleName="Input path";
             ButtonAt(files,addSticker,"+ &Add sticker",654,21,108,PickMore,"Add one or more designs to this sheet. Each new design starts with one copy.");
             addSticker.Anchor=TopRight;
@@ -352,7 +350,7 @@ namespace StickerSheet {
             ButtonAt(files,resetOutput,"Auto path",860,54,86,delegate{ AutoPath(); },"Use the input location and a new name.");
             foreach(Button b in new[]{browse,chooseFolder,outBrowse,resetOutput}) b.Anchor=TopRight;
             Place(files,proof,112,87,218,25,"Save a PNG next to the Studio file. Existing files are kept and new sheets get numbered names.");
-            const string pageTip="Choose the sheet size for estimates, sheet previews and exported projects.";
+            const string pageTip="Choose the sheet size for previews and exported projects.";
             const string styleTip="Auto follows the connected CAMEO and defaults to four CAMEO 5a marks. Choose a model for another cutter or None for an unmarked sheet. Direct cutting requires registration marks.";
             Tip(Caption(files,"Paper",344,87,53,25,Ink),pageTip);
             pageSize.Items.AddRange(new object[]{Job.PageLabel("12x12"),"Letter   "+Job.PageLabel("letter")});
@@ -363,30 +361,32 @@ namespace StickerSheet {
             markStyle.SelectedIndex=0;
             Place(files,markStyle,718,87,228,26,styleTip);
             Group(dims,"Sticker dimensions",14,141,371,202);
-            Dimension("Overall size",Ink,size,24,"in",.5m,11m,.1m,2.5m,1,"Longest side of the finished outer cut, including both outlines. Steps of 0.1 inch.");
+            Dimension("Overall size",Ink,size,21,"in",.5m,11m,.1m,2.5m,1,"Longest side of the finished outer cut, including both outlines. Steps of 0.1 inch.");
             string stepHint=String.Format(" Steps of {0:0.000} in.",.005m);
-            Dimension("Inner outline",Red,inner,58,"in",.005m,.250m,.005m,.030m,3,"Distance from the artwork to the red inner cut."+stepHint);
-            Dimension("Outer outline",Blue,outer,92,"in",.005m,.250m,.005m,.025m,3,"Distance from the red line to the blue outer cut."+stepHint);
-            Dimension("Smoothness",Ink,smooth,126,"",0m,100m,1m,50m,0,"Higher values smooth small details. 50 keeps the original curve fitting.");
-            dimensionNote=Caption(dims,"Size includes both outline offsets.",16,161,229,29,Sub);dimensionNote.Font=small;
-            ButtonAt(dims,estimate,"Estimate fit",244,160,111,EstimateFit,"Quickly estimate how many stickers will fit on the sheet.");
-            estimate.Anchor=TopRight;
+            Dimension("Inner outline",Red,inner,50,"in",.005m,.250m,.005m,.030m,3,"Distance from the artwork to the red inner cut."+stepHint);
+            Dimension("Outer outline",Blue,outer,79,"in",.005m,.250m,.005m,.025m,3,"Distance from the red line to the blue outer cut."+stepHint);
+            Dimension("Smoothness",Ink,smooth,108,"",0m,100m,1m,100m,0,"Higher values soften small details and round corners.");
+            var edgeLabel=Caption(dims,"Edge Detection",16,137,113,25,Ink);
+            edgeLabel.Font=strong;
+            edge.Items.AddRange(MakerSettings.EdgeLabels);edge.SelectedIndex=0;
+            Place(dims,edge,130,137,225,26,MakerSettings.EdgeHelp);
+            Tip(edgeLabel,MakerSettings.EdgeHelp);
+            dimensionNote=Caption(dims,"Aggression",16,166,100,25,Ink);dimensionNote.Font=strong;
+            var edgeValue=Caption(dims,"",313,166,42,25,Ink);edgeValue.Anchor=TopRight;
+            aggression=Place(dims,new AggressionSlider(edge,dimensionNote,edgeValue),117,166,193,27,MakerSettings.AggressionHelp);
+            aggression.Anchor=Wide;
+            Tip(dimensionNote,MakerSettings.AggressionHelp);Tip(edgeValue,MakerSettings.AggressionHelp);
             Group(layout,"Sheet settings",395,141,254,202);
-            borderLabel=Caption(layout,"White border",14,20,106,25,Ink);
-            border.Items.AddRange(new object[]{"Remove","Keep"});border.SelectedIndex=0;
-            border.AccessibleName="White border";
-            Place(layout,border,121,20,118,26);
-            BorderTip();
             string gapTip="Minimum gap between stickers and from the outer cut to the sheet perimeter."+stepHint;
-            const string joinTip="Minimum width in inches of the unprinted material connecting detached parts of a sticker.";
-            Tip(Caption(layout,"Sheet gap",14,50,106,25,Ink),gapTip);
-            Number(layout,gap,"Sheet gap","in",121,50,72,.050m,1m,.005m,.050m,3,gapTip);
-            Tip(Caption(layout,"Join width",14,80,106,25,Ink),joinTip);
-            Number(layout,join,"Join width","in",121,80,72,.08m,.60m,.01m,.18m,2,joinTip);
+            const string joinTip="Minimum width in inches for automatically generated joins. You can narrow them in Edit.";
+            Tip(Caption(layout,"Sheet gap",14,24,106,25,Ink),gapTip);
+            Number(layout,gap,"Sheet gap","in",121,24,72,.050m,1m,.005m,.050m,3,gapTip);
+            Tip(Caption(layout,"Join width",14,58,106,25,Ink),joinTip);
+            Number(layout,join,"Join width","in",121,58,72,.08m,.60m,.01m,.18m,2,joinTip);
             const string trimTip="Merge close returns along the same cut. Set 0 to turn trimming off. Steps of 0.001 in.";
-            Tip(Caption(layout,"Trim distance",14,110,106,25,Ink),trimTip);
-            Number(layout,trim,"Trim distance","in",121,110,72,0m,.100m,.001m,.025m,3,trimTip);
-            sheetSummary=Caption(layout,"",14,169,233,21,Sub);
+            Tip(Caption(layout,"Trim distance",14,92,106,25,Ink),trimTip);
+            Number(layout,trim,"Trim distance","in",121,92,72,0m,.100m,.001m,.025m,3,trimTip);
+            sheetSummary=Caption(layout,"",14,162,233,21,Sub);
             sheetSummary.Font=small;sheetSummary.AutoEllipsis=true;
             ShowSheetSettings();
             pageSize.SelectedIndexChanged+=delegate{ShowSheetSettings();InvalidateResult();};
@@ -397,8 +397,8 @@ namespace StickerSheet {
                 RefreshRegistration();
             };
             Activated+=delegate{QueueDetection();};
-            Place(layout,perimeter,12,141,115,24,"Include the red inner-cut profile around the sheet. The placement area stays the same.");
-            Place(layout,dot,128,141,125,24,"Include the small print-only red dot independently of registration marks.");
+            Place(layout,perimeter,12,126,115,24,"Include the red inner-cut profile around the sheet. The placement area stays the same.");
+            Place(layout,dot,128,126,125,24,"Include the small print-only red dot independently of registration marks.");
             perimeter.Font=dot.Font=small;
             perimeter.ForeColor=Red;dot.ForeColor=Red;
             perimeter.CheckedChanged+=delegate {UpdateProfiles();InvalidateResult();};
@@ -418,21 +418,22 @@ namespace StickerSheet {
             ButtonAt(preview,edit,"&Edit",preview.Width-98,307,86,EditSticker,"Fine-tune the cut lines on one sticker. Edits follow all its copies.");
             edit.Anchor=BottomRight;
             BuildMixControls();
-            ButtonAt(preview,addLogo,"Add logo",edit.Left-92,307,86,PickRearLogo,"Choose a logo for all backs. Use Edit to change selected copies.");
-            addLogo.Anchor=BottomRight;addLogo.Visible=false;
+            ButtonAt(preview,addText,"Add Text",edit.Left-80,307,74,PickRearLogo,"Add or edit text below the logo, or use text by itself.");
+            ButtonAt(preview,addLogo,"Add logo",addText.Left-80,307,74,PickRearLogo,"Choose a logo for all backs. Use Edit to change selected copies.");
+            addLogo.Anchor=addText.Anchor=BottomRight;addLogo.Visible=addText.Visible=false;
             ButtonAt(this,settingsButton,"Settings",14,502,84,OpenSettings,"Choose the defaults to use on this computer.");
             ButtonAt(this,defaults,"&Defaults",104,502,82,ResetAll,"Restore default settings and keep your outline and paint edits.");
             ButtonAt(this,reload,"&Reload",192,502,76,ReloadFile,"Read this image from disk, discard its saved edits and restore all defaults, including the automatic output path.");
             ButtonAt(this,showFolder,"Open folder",274,502,94,delegate{OpenOutput(true);});
             ButtonAt(this,open,"Open last",374,502,85,delegate{OpenOutput(false);},"Open the last saved project, even if settings have changed.");
             ButtonAt(this,saveSheet,"&Save sheet",465,502,96,delegate{SaveSheets(NextStep.Save);},"Save the sheet, its optional PNG and any matching rear project.");
-            ButtonAt(this,whole,"Preview s&heet",373,502,114,SwitchView,"See the live sheet layout with the selected registration setting.");
+            ButtonAt(this,whole,"Preview s&heet",373,502,114,SwitchView,"Start with one copy per file. Use Max or Equal Fill in the sheet preview to add more.");
             ButtonAt(this,rearButton,"Rear Logos",493,502,104,SwitchRear,"Preview logo positions on the back. The red guides never print.");
             ButtonAt(this,cancel,"&Cancel",603,502,78,Stop);
             ButtonAt(this,openStudio,"&Open in Studio",687,502,137,delegate{SaveSheets(NextStep.Studio);},
                 "Build the current sticker sheet if needed and open it in Silhouette Studio. For a batch, open only the displayed image.");
             ButtonAt(this,printCut,"&Print and Cut",830,502,145,delegate{SaveSheets(NextStep.Preview);},
-                "Fill spare room evenly, Hard Sort and open Sticker Print and Cut for review.");
+                "Open the current sheet in Sticker Print and Cut for review. Your copy counts are kept.");
             printCut.UseVisualStyleBackColor=false;printCut.FlatStyle=FlatStyle.Flat;
             printCut.FlatAppearance.BorderSize=0;printCut.ForeColor=Color.White;printCut.BackColor=Color.FromArgb(29,95,171);
             printCut.Font=openStudio.Font=strong;
@@ -441,10 +442,9 @@ namespace StickerSheet {
             log.BorderStyle=BorderStyle.FixedSingle;log.ScrollBars=ScrollBars.Vertical;log.TabStop=false;
             log.AccessibleName="Processing log";Place(this,log,15,569,959,85);
             log.Font=small;
-            input.TextChanged+=delegate{ if(!editing){if(Busy && !previewing)cancelSource.Cancel();multiple=null;ClearMix();AutoPath();NewInput();} };
+            input.TextChanged+=delegate{ if(!editing){if(Busy && !previewing)cancelSource.Cancel();multiple=null;ClearMix();CaptureImportEdge();AutoPath();NewInput();} };
             output.TextChanged+=delegate{ if(!editing) chosenOutput=true; };
             proof.CheckedChanged+=delegate{if(!chosenOutput)AutoPath();InvalidateResult();};
-            border.SelectedIndexChanged+=delegate{BorderTip();InvalidateResult();};
             DragEnter+=delegate(object o,DragEventArgs e) {
                 e.Effect=((!Busy || previewing) && e.Data.GetDataPresent(DataFormats.FileDrop))?DragDropEffects.Copy:DragDropEffects.None; };
             DragDrop+=delegate(object o,DragEventArgs e) {if(!Busy || previewing)OpenArtwork((string[])e.Data.GetData(DataFormats.FileDrop),false);};

@@ -97,7 +97,7 @@ def render(blob, size=1200):
     pen = ImageDraw.Draw(page)
     width = max(2, round(.24 * scale))
     guides = s._sheet_fixtures(doc)
-    edge, dot = s._sheet_guides(draw_dot='red_dot' in guides, paper=paper)
+    edge, dot = s._sheet_guides('red_dot' in guides, paper, s.saved_dot_flip(doc, paper))
     if 'outline' in guides:
         # The first Send color is always the kiss cut, even on older sheets.
         first = s._line_order(doc, s.end(doc, s._action_at(doc)))[0]

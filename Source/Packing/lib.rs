@@ -70,6 +70,57 @@ pub unsafe extern "C" fn ssm_offsets(wall: *const f64, wall_len: usize, shape: *
     }).unwrap_or(0)
 }
 
+/// Build one rotated profile without allocating a NumPy array for each
+/// intermediate step. These are the same per-strip segment extrema, rounded
+/// clearance and right wall limits used by the reference sweep.
+///
+/// # Safety
+/// The caller provides n contiguous XY pairs translated to the origin,
+/// wall_len right wall samples, pad+1 clearance widths, and a separate
+/// writable array with m + 2*(m+2*pad) + rows doubles.
+#[no_mangle]
+pub unsafe extern "C" fn ssm_pack_profile(
+    xy: *const [f64;2], n: usize, wall: *const f64, wall_len: usize,
+    pitch: f64, dx: *const f64, pad: usize, m: usize, rows: usize, out: *mut f64
+) -> i32 {
+    if xy.is_null() || wall.is_null() || dx.is_null() || out.is_null() ||
+       n < 3 || n > 2_000_000 || pitch <= 0. || !pitch.is_finite() ||
+       wall_len > 100_000 || m == 0 || m > wall_len || pad > wall_len ||
+       rows == 0 || rows > wall_len || rows+m+2*pad > wall_len+1 { return 0; }
+    catch_unwind(|| {
+        let points = slice::from_raw_parts(xy,n);
+        let wall = slice::from_raw_parts(wall,wall_len);
+        let dx = slice::from_raw_parts(dx,pad+1);
+        let span = m+2*pad;
+        let dst = slice::from_raw_parts_mut(out,m+2*span+rows);
+        let (right, dst) = dst.split_at_mut(m);
+        let (lo, dst) = dst.split_at_mut(span);
+        let (hi, limit) = dst.split_at_mut(span);
+        let mut left = vec![f64::INFINITY; m];
+        right.fill(f64::NEG_INFINITY);
+        for (&p,&q) in points.iter().zip(points.iter().cycle().skip(1)) {
+            let ([xa,ya],[xb,yb]) = if q[1] < p[1] { (q,p) } else { (p,q) };
+            let (a,b) = (ya/pitch,yb/pitch);
+            let slope = if b > a { (xb-xa)/(b-a) } else { 0. };
+            for r in a as usize..=(b as usize).min(m-1) {
+                let u = xa + slope*(r as f64-a).max(0.);
+                let v = xb - slope*(b-r as f64-1.).max(0.);
+                left[r] = left[r].min(u.min(v));
+                right[r] = right[r].max(u.max(v));
+            }
+        }
+        lo.fill(f64::INFINITY);
+        hi.fill(f64::NEG_INFINITY);
+        for k in 0..=2*pad {
+            let d = dx[k.abs_diff(pad)];
+            for (v,&x) in lo[k..k+m].iter_mut().zip(&left) { *v = v.min(x-d); }
+            for (v,&x) in hi[k..k+m].iter_mut().zip(right.iter()) { *v = v.max(x+d); }
+        }
+        offsets::<false>(wall,hi,limit);
+        1
+    }).unwrap_or(0)
+}
+
 // Only these C descriptors contain pointers. Convert them to checked,
 // immutable slices before dispatching any of the independent searches.
 #[repr(C)]
@@ -85,7 +136,7 @@ pub struct Trial { steps: *const [usize; 2], len: usize, slope: f64, first: f64,
 
 struct Shape<'a> {
     left: &'a [f64], right: &'a [f64], raw: &'a [f64], limit: &'a [f64],
-    width: f64, height: f64, angle: f64,
+    width: f64, height: f64, angle: f64, pivot: usize,
 }
 struct Obstacle<'a> { left: &'a [f64], right: &'a [f64], base: usize }
 struct Board<'a> {
@@ -124,6 +175,28 @@ fn displacement(raw: &[f64], left: &[f64]) -> Vec<f64> {
     result
 }
 
+// One strip gives a lower bound on max(sky - left). On a crowded sheet
+// most rows cannot fit, or cannot improve on an earlier turn. Skip an
+// entire block only when this one-sided test eliminates every row in it.
+// Repeated turns still need their complete profiles for incremental updates.
+fn competitive_offsets(sky: &[f64], shape: &Shape, penalty: &[f64], slope: f64,
+                       best: f64, out: &mut [f64]) {
+    let pivot = shape.pivot;
+    let x = shape.left[pivot];
+    for (block, dst) in out.chunks_mut(16).enumerate() {
+        let start = block*16;
+        let possible = (start..start+dst.len()).any(|r| {
+            let lower = sky[r+pivot]-x;
+            lower <= shape.limit[r]+1e-9 && lower+penalty[r]+shape.width+slope*shape.height < best
+        });
+        if possible {
+            offsets::<true>(&sky[start..],shape.left,dst);
+        } else {
+            dst.fill(f64::INFINITY);
+        }
+    }
+}
+
 fn arrange(board: &Board, job: &Job) -> Vec<[f64; 3]> {
     let mut sky = board.wall.to_vec();
     let mut placed = Vec::with_capacity(job.steps.len());
@@ -131,16 +204,24 @@ fn arrange(board: &Board, job: &Job) -> Vec<[f64; 3]> {
     let reuse = board.fixed.is_empty() && job.steps.len() >= 6;
     let mut profiles = HashMap::<usize,Vec<f64>>::new();
     let mut cache = HashMap::<(usize,usize),Vec<f64>>::new();
+    let mut scratch = vec![0.; sky.len()];
     for (step, &[begin,end]) in job.steps.iter().enumerate() {
+        let repeated = reuse && job.steps.get(step+1)==Some(&[begin,end]);
         let mut best = f64::INFINITY;
         let mut pick = None;
         for &id in &board.variants[begin..end] {
             let s = &board.shapes[id];
-            let xs = profiles.entry(id).or_insert_with(|| {
-                let mut x = vec![0.; s.limit.len()];
-                offsets::<true>(&sky, s.left, &mut x);
+            let xs: &[f64] = if repeated || !profiles.is_empty() {
+                profiles.entry(id).or_insert_with(|| {
+                    let mut x = vec![0.; s.limit.len()];
+                    offsets::<true>(&sky, s.left, &mut x);
+                    x
+                })
+            } else {
+                let x = &mut scratch[..s.limit.len()];
+                competitive_offsets(&sky,s,&penalty,job.slope,best,x);
                 x
-            });
+            };
             let mut score = f64::INFINITY;
             let mut candidate = (0,0.);
             for (row, (&x, &limit)) in xs.iter().zip(s.limit).enumerate() {
@@ -167,7 +248,7 @@ fn arrange(board: &Board, job: &Job) -> Vec<[f64; 3]> {
             *dst = dst.max(x+r);
         }
         if step+1 == job.steps.len() { break; }
-        if !reuse || job.steps[step+1] != [begin,end] {
+        if !repeated {
             profiles.clear();
             cache.clear();
             continue;
@@ -216,12 +297,14 @@ pub unsafe extern "C" fn ssm_arrange(
     variants: *const usize, nv: usize, trials: *mut Trial, nj: usize
 ) -> i32 {
     catch_unwind(|| {
-        assert!(n>0 && n<=100_000 && pad<n && nj>0 && nj<=32 && nt<=4096 && no<=4097 && nv<=500_000);
+        assert!(n>0 && n<=100_000 && pad<n && nj>0 && nj<=32 && nt<=16384 && no<=4097 && nv<=500_000);
         let mut shapes = Vec::with_capacity(nt);
         for t in slice::from_raw_parts(turns,nt) {
             assert!(t.span>2*pad && t.span<=n && t.rows>0 && t.rows<=n-t.span+1);
+            let left = slice::from_raw_parts(t.left,t.span);
+            let pivot = (1..t.span).fold(0, |a,b| if left[b]<left[a] {b} else {a});
             shapes.push(Shape {
-                left:slice::from_raw_parts(t.left,t.span), right:slice::from_raw_parts(t.right,t.span),
+                left, pivot, right:slice::from_raw_parts(t.right,t.span),
                 raw:slice::from_raw_parts(t.raw,t.span-2*pad), limit:slice::from_raw_parts(t.limit,t.rows),
                 width:t.width, height:t.height, angle:t.angle,
             });

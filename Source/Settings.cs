@@ -9,16 +9,24 @@ namespace StickerSheet {
     // This file contains defaults only. Artwork, manual placements and edits
     // are never serialized here, even when "Use current front" is selected.
     internal sealed class MakerSettings {
+        internal static readonly string[] EdgeModes=Job.EdgeModes;
+        internal static readonly string[] EdgeLabels=Job.EdgeLabels;
+        internal const string EdgeHelp="Applies when you add artwork. To change a loaded sticker, choose Edit > Sticker.\n"+
+            "Remove background clears everything outside the detected sticker edge.\n"+
+            "Remove drop shadow keeps the edge. Choose +border to remove the edge too.";
+        internal const string AggressionHelp=Job.AggressionHelp;
+        public string EdgeDetection="none";
+        public int EdgeAggression=50;
         public decimal Size=2.5m, Inner=.030m, Outer=.025m, Gap=.050m, Join=.18m, Trim=.025m;
-        public int Smoothness=50, Marks=0;
-        public bool KeepWhite=false, Letter=false, Perimeter=true, FrontDot=true, SavePng=true;
+        public int Smoothness=100, Marks=0;
+        public bool Letter=false, Perimeter=true, FrontDot=true, SavePng=true;
         public bool RedEnabled=true, BlueEnabled=true;
         public int RedForce=38, RedSpeed=8, RedPasses=1;
         public int BlueForce=16, BlueSpeed=8, BluePasses=1;
         public decimal RearClearance=.050m, TileAngle=0m;
         public bool RearDot=true, BackCut=false, Tiling=false, FlipTopBottom=false;
         public int RearRotation=0, RearForce=16, RearSpeed=8, RearPasses=1;
-        public decimal Radius=.140m, Brush=.200m, Nudge=.005m, ResizeStep=.005m;
+        public decimal Radius=.140m, Brush=.200m, Nudge=.005m;
         public bool LockRed=false, LockBlue=false;
 
         static void Check(decimal n,decimal low,decimal high,int precision,string name) {
@@ -31,6 +39,8 @@ namespace StickerSheet {
             Check(passes,1,10,0,name+" passes");
         }
         internal void Validate() {
+            if(Array.IndexOf(EdgeModes,EdgeDetection)<0)throw new InvalidDataException("Unknown edge detection setting.");
+            Check(EdgeAggression,0,100,0,"edge aggression");
             Check(Size,.5m,11,1,"overall size");
             Check(Inner,.005m,.25m,3,"inner outline");
             Check(Outer,.005m,.25m,3,"outer outline");
@@ -49,12 +59,11 @@ namespace StickerSheet {
             Check(Radius,.010m,1,3,"drag radius");
             Check(Brush,.001m,2.2m,3,"brush diameter");
             Check(Nudge,.001m,.100m,3,"arrow nudge");
-            Check(ResizeStep,.001m,.100m,3,"logo size step");
         }
         internal Job CreateJob(string path,string autoStyle) {
             return new Job {
                 source=path,size=Size,inner=(int)(Inner*1000),outer=(int)(Outer*1000),
-                trim=(int)(Trim*1000),gap=(int)(Gap*1000),join=Join,border=KeepWhite?"keep":"remove",
+                trim=(int)(Trim*1000),gap=(int)(Gap*1000),join=Join,border=EdgeDetection,aggression=EdgeAggression,
                 paper=Letter?"letter":"12x12",smoothness=Smoothness,
                 registration=Marks==1?"5a":Marks==2?"classic":Marks==3?"none":autoStyle,
                 draw_red=RedEnabled,draw_blue=BlueEnabled,draw_dot=FrontDot,draw_perimeter=Perimeter,
@@ -94,6 +103,7 @@ namespace StickerSheet {
 
     internal sealed partial class MainWindow {
         MakerSettings preferences=new MakerSettings();
+        int AggressionForNewFiles {get{return (int)aggression.Value;}}
         Job DefaultJob(string source) {
             return preferences.CreateJob(source,detectedRegistration);
         }
@@ -106,7 +116,11 @@ namespace StickerSheet {
                 gap.Thousandths=job.gap;trim.Thousandths=job.trim;join.Value=job.join;smooth.Value=job.smoothness;
                 drawBlue.Checked=job.draw_blue;drawRed.Checked=job.draw_red;
                 perimeter.Checked=job.draw_perimeter;dot.Checked=job.draw_dot;
-                border.SelectedIndex=job.border=="remove"?0:1;proof.Checked=preferences.SavePng;
+                if(job.source==null) {
+                    edge.SelectedIndex=Array.IndexOf(MakerSettings.EdgeModes,job.border);
+                    aggression.Value=job.aggression;
+                }
+                proof.Checked=preferences.SavePng;
                 pageSize.SelectedIndex=job.paper=="letter"?1:0;markStyle.SelectedIndex=preferences.Marks;
                 for(int i=0;i<3;i++) {
                     blue[i].Value=job.blue[i];
@@ -131,7 +145,8 @@ namespace StickerSheet {
         void CaptureFront(MakerSettings target) {
             target.Size=size.Value;target.Inner=inner.Value;target.Outer=outer.Value;
             target.Gap=gap.Value;target.Join=join.Value;target.Trim=trim.Value;
-            target.Smoothness=(int)smooth.Value;target.KeepWhite=border.SelectedIndex==1;
+            target.Smoothness=(int)smooth.Value;target.EdgeDetection=EdgeForNewFiles;
+            target.EdgeAggression=AggressionForNewFiles;
             target.Letter=pageSize.SelectedIndex==1;target.Marks=markStyle.SelectedIndex;
             target.Perimeter=perimeter.Checked;target.FrontDot=dot.Checked;target.SavePng=proof.Checked;
             target.RedEnabled=drawRed.Checked;target.BlueEnabled=drawBlue.Checked;
@@ -142,6 +157,10 @@ namespace StickerSheet {
             // Unopened backs inherit lazily. Preserve this sheet's old settings
             // without rendering it when only future defaults are being saved.
             if(!apply && rearPlan==null && InputText.Length!=0)rearPlan=RearState;
+            if(saved.EdgeDetection!=preferences.EdgeDetection)
+                edge.SelectedIndex=Array.IndexOf(MakerSettings.EdgeModes,saved.EdgeDetection);
+            if(saved.EdgeAggression!=preferences.EdgeAggression)
+                aggression.Value=saved.EdgeAggression;
             preferences=saved;
             if(apply) {
                 RestoreSettings(DefaultJob(null));
@@ -239,13 +258,23 @@ namespace StickerSheet {
         void Front() {
             var page=Page("Sticker and sheet");
             var design=Section(page,"Sticker",12,10,305,306);
-            Measure(design,29,"Overall size",.5m,11,.1m,1,d=>d.Size,(d,v)=>d.Size=v);
-            Measure(design,68,"Inner outline",.005m,.250m,.005m,3,d=>d.Inner,(d,v)=>d.Inner=v);
-            Measure(design,107,"Outer outline",.005m,.250m,.005m,3,d=>d.Outer,(d,v)=>d.Outer=v);
-            Measure(design,146,"Smoothness",0,100,1,0,d=>d.Smoothness,(d,v)=>d.Smoothness=(int)v,"");
-            Measure(design,185,"Join width",.08m,.60m,.01m,2,d=>d.Join,(d,v)=>d.Join=v);
-            Measure(design,224,"Trim distance",0,.100m,.001m,3,d=>d.Trim,(d,v)=>d.Trim=v);
-            Choice(design,263,"White border",new[]{"Remove","Keep"},d=>d.KeepWhite?1:0,(d,v)=>d.KeepWhite=v==1);
+            Measure(design,22,"Overall size",.5m,11,.1m,1,d=>d.Size,(d,v)=>d.Size=v);
+            Measure(design,54,"Inner outline",.005m,.250m,.005m,3,d=>d.Inner,(d,v)=>d.Inner=v);
+            Measure(design,86,"Outer outline",.005m,.250m,.005m,3,d=>d.Outer,(d,v)=>d.Outer=v);
+            Measure(design,118,"Smoothness",0,100,1,0,d=>d.Smoothness,(d,v)=>d.Smoothness=(int)v,"");
+            Measure(design,150,"Join width",.08m,.60m,.01m,2,d=>d.Join,(d,v)=>d.Join=v);
+            Measure(design,182,"Trim distance",0,.100m,.001m,3,d=>d.Trim,(d,v)=>d.Trim=v);
+            Note(design,"Edge Detection for new stickers",15,213,274,21);
+            var edge=Add(design,new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,
+                AccessibleName="Edge Detection"},15,236,274,27,MakerSettings.EdgeHelp);
+            edge.Items.AddRange(MakerSettings.EdgeLabels);
+            var label=Note(design,"Aggression",15,267,82);
+            var amount=Note(design,"",253,267,36);
+            var aggression=Add(design,new AggressionSlider(edge,label,amount),99,267,152,27,MakerSettings.AggressionHelp);
+            loadFields+=d=>edge.SelectedIndex=Array.IndexOf(MakerSettings.EdgeModes,d.EdgeDetection);
+            readFields+=d=>d.EdgeDetection=MakerSettings.EdgeModes[edge.SelectedIndex];
+            loadFields+=d=>aggression.Value=d.EdgeAggression;
+            readFields+=d=>d.EdgeAggression=aggression.Value;
 
             var sheet=Section(page,"Sheet",331,10,305,306);
             Choice(sheet,29,"Paper",new[]{"12 × 12 in","Letter"},d=>d.Letter?1:0,(d,v)=>d.Letter=v==1);
@@ -299,11 +328,9 @@ namespace StickerSheet {
             Measure(editor,68,"Brush diameter",.001m,2.2m,.010m,3,d=>d.Brush,(d,v)=>d.Brush=v);
             Measure(editor,107,"Arrow nudge",.001m,.100m,.001m,3,d=>d.Nudge,(d,v)=>d.Nudge=v,"in",
                 "How far the selection moves for each arrow key press.");
-            Measure(editor,146,"Logo size step",.001m,.100m,.001m,3,d=>d.ResizeStep,(d,v)=>d.ResizeStep=v,"in",
-                "How much the + and − buttons change the longer side of each logo.");
-            Toggle(editor,15,184,126,"Lock red",d=>d.LockRed,(d,v)=>d.LockRed=v);
-            Toggle(editor,154,184,136,"Lock blue",d=>d.LockBlue,(d,v)=>d.LockBlue=v);
-            Note(editor,"Brush diameter is limited to one fifth of the sticker width. Logo + and − keep the original proportions.",15,217,268,76);
+            Toggle(editor,15,146,126,"Lock red",d=>d.LockRed,(d,v)=>d.LockRed=v);
+            Toggle(editor,154,146,136,"Lock blue",d=>d.LockBlue,(d,v)=>d.LockBlue=v);
+            Note(editor,"Brush diameter is limited to one fifth of the sticker width. Logo + and - adjust the size in 5% steps.",15,182,268,92);
         }
 
         internal MakerSettings ReadFields() {

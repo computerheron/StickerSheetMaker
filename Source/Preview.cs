@@ -7,18 +7,40 @@ namespace StickerSheet {
     internal class Surface : Control {
         internal readonly PreviewFrame Frame=new PreviewFrame();
         public Bitmap image;
+        Bitmap front;
+        byte[] frontBytes;
+        internal Bitmap RearImage {get;private set;}
         public bool HasInput, Generating, Single;
         public Surface() { DoubleBuffered=true; ResizeRedraw=true; BackColor=Color.FromArgb(232,238,245); Cursor=Cursors.Hand; }
-        public void ShowImage(byte[] bytes) {
-            var replacement=bytes==null?null:Result.GetImage(bytes);
+        // Keep one page per face. A sticker is only needed while displayed.
+        void DetachImage() {
             Frame.Clear();
-            if(image!=null) image.Dispose();
-            image=replacement;
-            Invalidate();
+            if(image!=null && image!=front && image!=RearImage)image.Dispose();
+            image=null;
+        }
+        void ClearPages() {
+            DetachImage();
+            if(front!=null)front.Dispose();
+            if(RearImage!=null)RearImage.Dispose();
+            front=RearImage=null;frontBytes=null;
+        }
+        public void ShowImage(byte[] bytes) {
+            if(bytes==null){ClearPages();Invalidate();return;}
+            var next=!Single && bytes==frontBytes?front:Result.GetImage(bytes);
+            DetachImage();
+            if(!Single && next!=front) {
+                if(front!=null)front.Dispose();
+                front=next;frontBytes=bytes;
+            }
+            image=next;Invalidate();
+        }
+        internal void ShowRearImage(Bitmap page) {
+            DetachImage();
+            if(RearImage!=null && RearImage!=page)RearImage.Dispose();
+            image=RearImage=page;Single=false;Invalidate();
         }
         protected override void Dispose(bool disposing) {
-            if(disposing)Frame.Clear();
-            if(disposing && image!=null) image.Dispose();
+            if(disposing)ClearPages();
             base.Dispose(disposing);
         }
         protected override void OnPaint(PaintEventArgs e) {
@@ -64,7 +86,7 @@ namespace StickerSheet {
                 TextRenderer.DrawText(g,title, Font,
                     new Rectangle(0,Height/2+(int)(19*scale),Width,(int)(23*scale)),
                     Color.FromArgb(35,57,82),TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
-                TextRenderer.DrawText(g,Generating?"":HasInput?"Single sticker":"PNG  /  WebP",Font,
+                TextRenderer.DrawText(g,Generating?"":HasInput?"Single sticker":"PNG  /  WebP  /  JPG",Font,
                     new Rectangle(0,Height/2+(int)(42*scale),Width,(int)(23*scale)),
                     Color.FromArgb(79,102,129),TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
             }

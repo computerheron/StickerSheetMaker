@@ -8,9 +8,11 @@ using System.IO;
 
 namespace StickerSheet {
     internal sealed partial class MainWindow {
-        readonly Button rearButton=new Button(),addLogo=new Button();
+        readonly Button rearButton=new Button(),addLogo=new Button(),addText=new Button();
         bool rearVisible;
         BackPlan rearPlan;
+        WeakReference rearSource;
+        string rearKey,rearStatus;
         string manualKey;
         double[][] manualRows;
         // A saved defaults snapshot can predate the first layout. Until it
@@ -46,6 +48,7 @@ namespace StickerSheet {
             }
         }
         void ForgetProject() {
+            rearSource=null;rearKey=rearStatus=null;
             rearPlan=null;ReleaseLayout();rearVisible=false;
         }
         void ReleaseLayout(){manualKey=null;manualRows=null;}
@@ -69,29 +72,60 @@ namespace StickerSheet {
             bool back=!rearVisible;
             bool entering=!sheetMode;
             SetSheetMode(true);rearVisible=back;RefreshMix();
-            balanceOnEntry=entering && designs==null && manualRows==null;
+            balanceOnEntry=entering && AutomaticSheet && manualRows==null;
             current=null;
             InvalidateResult();ArmPreview(15);
         }
         async void PickRearLogo(object sender,EventArgs e) {
             if(Busy || !rearVisible || current==null || pending)return;
-            string source=RearFiles.Choose(this);if(source==null || Busy || pending)return;
+            string source=null,caption=null;
+            if(sender==addText) {
+                caption=LogoTextDialog.Prompt(this,RearState.Copies);
+                if(caption==null)return;
+            } else {
+                source=RearFiles.Choose(this);
+                if(source==null)return;
+            }
+            if(Busy || pending || current==null || !rearVisible)return;
             cancelSource=new CancellationTokenSource();
             var token=cancelSource.Token;SetBusy(true);
             try {
-                var logo=await Task.Run(()=>RearFiles.Load(source,token),token);
-                token.ThrowIfCancellationRequested();
                 using(var scene=new SheetScene(current,RearState)) {
-                    foreach(var item in scene.Plan.Copies){item.Logo=logo;item.LogoOffset=PointF.Empty;}
+                    var targets=scene.Plan.Copies;
+                    var logos=await Task.Run(()=>BackLogo.Prepare(targets,
+                        source==null?null:RearFiles.Load(source,token),caption,token),token);
+                    token.ThrowIfCancellationRequested();
+                    BackLogo.Apply(targets,logos);
                     rearPlan=scene.Plan;
                 }
-                Write("Applied "+logo.Name+" to the sheet. Use Edit to adjust individual copies.");
+                Write("Updated the backs. Use Edit to adjust individual copies.");
                 InvalidateResult();
             } catch(OperationCanceledException){} catch(Exception ex){Write(ex.Message);status.Text="Cannot add this logo";}
             finally {
                 cancelSource.Dispose();cancelSource=null;SetBusy(false);
                 if(closing)BeginInvoke((Action)Close);else if(pending)ArmPreview(15);
             }
+        }
+        // The front result fixes the outlines and placement rows. The plan
+        // can change in place, so snapshot its values, including logo content.
+        static string RearPreviewKey(BackPlan plan) {
+            var copies=plan.Copies.Select(c=>new object[]{
+                c.Source,c.Anchor.X,c.Anchor.Y,c.Logo==null?null:c.Logo.Id,c.Clearance,c.Tile,c.OmitCut,
+                c.LogoScale,c.LogoRotation,c.TileAngle,c.Rotation,c.LogoOffset.X,c.LogoOffset.Y,
+                c.CutOffset.X,c.CutOffset.Y
+            }).ToArray();
+            return Job.Serializer().Serialize(new object[]{plan.Dot,plan.Cut,plan.FlipY,
+                plan.Force,plan.Speed,plan.Passes,copies});
+        }
+        bool CanReuseRear(Result result) {
+            return surface.RearImage!=null && rearSource!=null && rearSource.Target==result &&
+                rearPlan!=null && rearKey==RearPreviewKey(rearPlan);
+        }
+        void DisplayRear(Result result,Bitmap page) {
+            surface.ShowRearImage(page);surface.Cursor=Cursors.Default;current=result;
+            UpdateSummary(result);
+            status.Text=rearStatus;
+            Tip(status,"Red outlines are guides only. Turn the paper "+(rearPlan.FlipY?"top to bottom.":"left to right."));
         }
         async Task ShowRear(Result result,long stamp,CancellationToken token) {
             using(var scene=new SheetScene(result,RearState)) {
@@ -100,16 +134,15 @@ namespace StickerSheet {
                     page.Dispose();token.ThrowIfCancellationRequested();return;
                 }
                 rearPlan=scene.Plan;
-                if(surface.image!=null)surface.image.Dispose();
-                surface.image=page;surface.Cursor=Cursors.Default;surface.Single=false;current=result;
-                UpdateSummary(result);surface.Invalidate();
+                rearSource=new WeakReference(result);
+                rearKey=RearPreviewKey(rearPlan);
                 int logos=rearPlan.Copies.Count(c=>c.Logo!=null);
                 int strokes=2*rearPlan.CutCount;
                 var empty=Enumerable.Range(0,scene.Count).Count(i=>rearPlan.Copies[i].Logo!=null && scene.Fit(i).IsEmpty);
-                status.Text=empty>0?empty+" logo(s) need less clearance in Settings":logos==0 && strokes==0?"Add a logo or edit back cuts":
+                rearStatus=empty>0?empty+" logo(s) need less clearance in Settings":logos==0 && strokes==0?"Add a logo or edit back cuts":
                     logos+" logos   \u00b7   "+(strokes>0?strokes+" back cuts":"Print only");
+                DisplayRear(result,page);
                 if(scene.DotOnSticker)Write("Rear alignment dot touches a sticker. Turn off Rear alignment dot in Edit > Back if needed.");
-                Tip(status,"Red outlines are guides only. Turn the paper "+(rearPlan.FlipY?"top to bottom.":"left to right."));
             }
         }
         async Task SaveRear(Result result,string front,CancellationToken token) {
@@ -127,8 +160,14 @@ namespace StickerSheet {
             var key=job.Key();
             var result=sheetResult;
             if(result==null || result.key!=key || result.info.shapes==null) {
+                // Use the same automatic fill as the full front preview before
+                // assigning logos. Never repack a matching cached layout.
+                job.balance=job.stickers==null && !job.manual;
                 job.shapes=true;
                 result=await Task.Run(()=>Engine.Run(job,key,token,delegate{},false,job.stickers==null?"sheet":"live"),token);
+                token.ThrowIfCancellationRequested();
+                RememberLayout(result);
+                sheetResult=result;
             }
             token.ThrowIfCancellationRequested();
             return new SheetScene(result,RearState);

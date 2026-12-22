@@ -10,14 +10,21 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 import studio3 as studio
+import paint
 
 
 @lru_cache(maxsize=1)
-def _artwork(file_key, border):
-    with Image.open(file_key[0]) as original:
-        if original.format not in ('PNG', 'WEBP') or getattr(original, 'is_animated', False):
-            raise ValueError('Use a single-frame PNG or WebP')
-        return studio.clean_sticker(original, border)
+def _artwork(file_key, edge):
+    mode, aggression = edge
+    return studio.read_sticker(file_key[0], mode, aggression=aggression)
+
+
+def _visible_art(args):
+    # Full-resolution erasures are only needed for display and export. Never
+    # substitute this image for the immutable source used to fit the curves.
+    image = _artwork(*args[:2])[0]
+    changes = args[7]
+    return paint.erased(image, json.loads(changes)) if '"erase_art"' in changes else image
 
 
 def _proof(im, width, height, red, blue, draw_blue=True, draw_red=True, red_kiss=False):
@@ -59,13 +66,14 @@ def _proof(im, width, height, red, blue, draw_blue=True, draw_red=True, red_kiss
 
 
 @lru_cache(maxsize=8)
-def _cached(file_key, border, overall, inner, outer, bridge, smooth, changes, show_blue, show_red, red_kiss, trim):
+def _cached(file_key, edge, overall, inner, outer, bridge, smooth, changes, show_blue, show_red, red_kiss, trim):
     with studio.trim_distance(trim):
-        return _fit(file_key, border, overall, inner, outer, bridge, smooth, changes, show_blue, show_red, red_kiss)
+        return _fit(file_key, edge, overall, inner, outer, bridge, smooth, changes, show_blue, show_red, red_kiss)
 
 
-def _fit(file_key, border, overall, inner, outer, bridge, smooth, changes, show_blue, show_red, red_kiss):
-    im, removed = _artwork(file_key, border)
+def _fit(file_key, edge, overall, inner, outer, bridge, smooth, changes, show_blue, show_red, red_kiss):
+    im, removed = _artwork(file_key, edge)
+    detect_gaps = edge[0] in studio.EDGE_MODES[1:]
     # Geometry and stored edit tags use v1.3 role IDs. The external flags,
     # proof colors and native project settings always use literal colors.
     draw_blue,draw_red=show_blue,show_red
@@ -76,11 +84,12 @@ def _fit(file_key, border, overall, inner, outer, bridge, smooth, changes, show_
     if art_mm <= 1.e-8:
         raise ValueError('Increase overall size or reduce outline spacing.')
     # This is the same physical-space fitter used before placement in sticker_sheet.
-    history = json.loads(changes)
+    history = paint.cut_edits(json.loads(changes))
     width, height, blue, red, links, corrected = refine.fit(
-        im, art_mm, overall_mm, inner_mm, outer_mm, .045, bridge, smooth, history, show_blue, show_red)
+        im, art_mm, overall_mm, inner_mm, outer_mm, .045, bridge, smooth, history, show_blue, show_red,
+        detect_gaps=detect_gaps)
     blue, red, widths = studio._finish_joins(blue,red,links,bridge,im,width,height,show_blue,show_red,
-                                            painted=any(op.get('paint') for op in history))
+                                            edited=bool(history),detect_gaps=detect_gaps)
     x0, y0, x1, y1 = studio.bounds([(True, red[0])])
     dimensions = [round((x1 - x0) / 25.4, 6), round((y1 - y0) / 25.4, 6)]
     report = dict(copies=1, connections=len(links), overall_in=max(dimensions),
@@ -103,8 +112,8 @@ def _settings(req):
     and material profiles cannot affect this drawing, so are deliberately omitted.
     """
     path = Path(req['source']).absolute()
-    if path.suffix.lower() not in {'.png', '.webp'}:
-        raise ValueError('Choose a PNG or WebP image.')
+    if path.suffix.lower() not in studio.IMAGE_SUFFIXES:
+        raise ValueError('Choose a PNG, JPG or WebP image.')
     stat = path.stat()
     file_key = (path, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
     overall, inner, outer, bridge = (req[k] for k in ('size', 'inner', 'outer', 'join'))
@@ -115,7 +124,8 @@ def _settings(req):
         raise ValueError('Choose 0.005 to 0.250 in for each outline.')
     if not .08 <= bridge <= .6:
         raise ValueError('Choose a join width between 0.08 and 0.60 inch.')
-    return (file_key, req['border'], overall, inner, outer, bridge, req.get('smoothness',50),
+    edge = studio.edge_policy(req['border'], req.get('aggression',50))
+    return (file_key, edge, overall, inner, outer, bridge, req.get('smoothness',studio.default_smoothness(edge[0])),
             json.dumps(req.get('edits') or [],separators=(',',':'),sort_keys=True),
             req.get('draw_blue', True),req.get('draw_red', True),req.get('red_kiss',True),
             studio.check_trim(req.get('trim',25)))
@@ -124,7 +134,7 @@ def _settings(req):
 @lru_cache(maxsize=8)
 def _paint(*args):
     info, blue, red, width, height = _cached(*args)
-    im, _ = _artwork(*args[:2])
+    im = _visible_art(args)
     blue_on,red_on=info['draw_blue'],info['draw_red']
     if info['red_kiss']: blue_on,red_on=red_on,blue_on
     return _proof(im,width,height,red,blue,blue_on,red_on,info['red_kiss']), info
@@ -157,7 +167,7 @@ def editor(req):
     # on Undo, keeping this response small even for long editing sessions.
     for i in range(len(moves)-1,-1,-1):
         op=moves[i]
-        if not op.get('redraw'): continue
+        if not op.get('redraw') or paint.erases_art(op): continue
         try:
             result=redraw(dict(req, edits=moves[:i+1]))
             snapshots.append(dict(index=i, contours=result['contours'], art_mm=result['art_mm'],links=result['links']))
@@ -165,7 +175,7 @@ def editor(req):
         except ValueError as exc:
             snapshots.append(dict(index=i, error=str(exc)))
             break
-    scene=dict(info, contours=_contours(blue, red, span), refits=snapshots)
+    scene=dict(info, contours=_contours(blue, red, span), refits=snapshots, crop_px=im.info['crop_px'])
     if snapshots and 'error' not in snapshots[0]:
         scene['missing_insets']=result['missing_insets']
         scene['outer_size_in']=result['outer_size_in']

@@ -11,14 +11,14 @@ import studio3 as studio
 
 
 @lru_cache(maxsize=4)
-def _small(file_key, border):
+def _small(file_key, edge):
     # Use the same border rule on a thumbnail. The optional link sketch
     # below only needs a few sample pixels from each visible area.
     with Image.open(file_key[0]) as source:
-        if source.format not in ('PNG', 'WEBP') or getattr(source, 'is_animated', False):
-            raise ValueError('Choose a still PNG or WebP image.')
+        if source.format not in studio.IMAGE_TYPES or getattr(source, 'is_animated', False):
+            raise ValueError('Choose a still PNG, JPG or WebP image.')
         source.thumbnail((256, 256), Image.Resampling.NEAREST)
-        clean, _ = studio.clean_sticker(source, border)
+        clean, _ = studio.clean_sticker(source, edge[0], aggression=edge[1])
     shape = np.asarray(clean.getchannel('A')) >= 128
     groups = studio._art_regions(shape)
     segments = []
@@ -162,8 +162,8 @@ def count(req):
     """
     path = Path(req['source']).absolute()
     studio.check_trim(req.get('trim',25))
-    if path.suffix.lower() not in ('.png','.webp'):
-        raise ValueError('Choose a PNG or WebP image.')
+    if path.suffix.lower() not in studio.IMAGE_SUFFIXES:
+        raise ValueError('Choose a PNG, JPG or WebP image.')
     size, gap = float(req['size']), float(req['gap'])/1000
     inner, outer, join = float(req['inner']), float(req['outer']), float(req['join'])
     margin = (inner+outer)/1000
@@ -179,6 +179,6 @@ def count(req):
         raise ValueError('Increase overall size or reduce the outline spacing.')
     stat = path.stat()
     key = (path,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
-    mask, segments = _small(key, req['border'])
+    mask, segments = _small(key, studio.edge_policy(req['border'], req.get('aggression',50)))
     mask = _linked(mask, segments, size, margin, inner/1000, join)
     return int(_capacity(mask, size, gap, margin, req.get('draw_dot',True), paper))

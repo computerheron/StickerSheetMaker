@@ -145,7 +145,7 @@ def _front(job, target, paper):
     return pair
 
 
-def _studio(plate, paper, dot, registration, copies, points, blue, pair):
+def _studio(plate, paper, dot, registration, copies, points, blue, pair, dot_flip):
     import print_proof
     im, x, y, pitch = plate
     w, h = im.width*pitch, im.height*pitch
@@ -157,7 +157,7 @@ def _studio(plate, paper, dot, registration, copies, points, blue, pair):
         children.append(s.record(*items[-1], 3000001))
     items.append((None, None, None, 'Rear logos', 'ignore'))
     children.append(s.bitmap_record(key, x, y, w, h, 'Rear logos', 3000002, pixel_size=im.size))
-    options = dict(draw_perimeter=False, draw_dot=dot, red_kiss=True, paper=paper,
+    options = dict(draw_perimeter=False, draw_dot=dot, dot_flip=dot_flip, red_kiss=True, paper=paper,
                    registration=registration)
     thumb = s._sticker_preview(im, w, h, [(0, x, y)], [([], points)], **options)
     blob = s._assemble(items, thumb, s.DUAL, records=[s.group_record(children, NAME, 3000000)],
@@ -177,7 +177,7 @@ def _studio(plate, paper, dot, registration, copies, points, blue, pair):
     return blob
 
 
-def _pdf(plate, paper, dot, registration):
+def _pdf(plate, paper, dot, registration, dot_flip):
     """One lossless RGB image and vector guides, one page at exactly 72 pt/in.
 
     The embedded runtime has Pillow but no reportlab. Pillow's RGB PDF writer
@@ -194,7 +194,7 @@ def _pdf(plate, paper, dot, registration):
     commands = [f'q {iw:.6f} 0 0 {ih:.6f} {x*scale:.6f} {height-y*scale-ih:.6f} cm /Art Do Q']
     # Convert page millimetres (origin top left) to PDF points (bottom left).
     if dot:
-        polygon = s._sheet_guides(True, paper)[1]
+        polygon = s._sheet_guides(True, paper, dot_flip)[1]
         commands.append('0.874510 0.043137 0.090196 rg')
         for i, (a, b) in enumerate(polygon):
             commands.append(f'{a*scale:.6f} {height-b*scale:.6f} ' + ('l' if i else 'm'))
@@ -259,6 +259,8 @@ def export(job):
     paper = job['paper']
     s.page_inches(paper)
     copies, dot = job['copies'], job.get('dot', True)
+    dot_flip = job.get('dot_flip', 'x')
+    _require(dot_flip in ('x', 'y'), 'Choose left-to-right or top-to-bottom flipping.')
     _require(type(copies) is int and 1 <= copies <= 4096 and type(dot) is bool,
              'The rear sheet needs a valid sticker layout.')
     blue = job.get('blue') or s.BLUE_DEFAULT
@@ -277,8 +279,8 @@ def export(job):
     pair = _front(job, target, paper)
     plate = _plate(job.get('art'), paper)
     _require(lines or dot or plate[0].getbbox(), 'Add a rear logo, alignment dot or back cut.')
-    data = (_pdf(plate, paper, dot, registration) if kind == '.pdf' else
-            _studio(plate, paper, dot, registration, copies, points, blue, pair))
+    data = (_pdf(plate, paper, dot, registration, dot_flip) if kind == '.pdf' else
+            _studio(plate, paper, dot, registration, copies, points, blue, pair, dot_flip))
     _write(target, data, overwrite)
     return dict(path=str(target), copies=copies, cuts=len(lines), registration=registration)
 

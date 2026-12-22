@@ -35,7 +35,7 @@ namespace StickerSheet {
             surface.Invalidate();
             files.Enabled=dims.Enabled=layout.Enabled=blueGroup.Enabled=redGroup.Enabled=!busy;
             UpdateResetButtons();
-            estimate.Enabled=saveSheet.Enabled=openStudio.Enabled=printCut.Enabled=whole.Enabled=!busy;
+            saveSheet.Enabled=openStudio.Enabled=printCut.Enabled=whole.Enabled=!busy;
             cancel.Enabled=busy;
             open.Enabled=showFolder.Enabled=!busy && lastSaved!=null && File.Exists(lastSaved);
             edit.Enabled=!busy && InputText.Length!=0;
@@ -74,6 +74,7 @@ namespace StickerSheet {
                 MessageBoxIcon.Warning))return;
 
             var job=DefaultJob(source);
+            ReadLoadedEdge(job);
             if(Mixed)UsePage(job);
             var clock=Stopwatch.StartNew();
             var previous=status.Text;
@@ -94,9 +95,9 @@ namespace StickerSheet {
                 token.ThrowIfCancellationRequested();
                 if(job.Key(true)!=key)throw new IOException("The image changed while reloading. Try again.");
                 // Commit only after the fresh image and default cuts are ready.
-                editStore.Discard(source);
+                editStore.Discard(source,job.border,job.aggression);
                 ClearQueue();
-                sheetResult=null;estimateKey=null;previousCount=0;
+                sheetResult=null;
                 savedSheets.Forget(source);
                 if(Mixed)LoadDesign(job);else {RestoreSettings(job);AutoPath();}
                 SetSheetMode(false);
@@ -138,9 +139,10 @@ namespace StickerSheet {
             try {
                 paths=paths.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                 if(paths.Length>1 && paths.Any(p=>!Engine.IsInput(p)||!File.Exists(p)))
-                    throw new ArgumentException("Choose PNG or WebP files or one folder.");
+                    throw new ArgumentException("Choose PNG, WebP or JPEG files or one folder.");
                 editing=true;
                 ClearMix();
+                CaptureImportEdge();
                 multiple=paths.Length>1?paths:null;
                 input.Text=multiple==null?paths[0]:paths.Length+" images selected  •  "+Path.GetFileName(paths[0])+" and "+(paths.Length-1)+" more";
                 input.SelectionStart=input.TextLength;input.ScrollToCaret();
@@ -152,7 +154,7 @@ namespace StickerSheet {
         void PickFile(object sender,EventArgs args) {
             previewDelay.Stop();
             bool batchSelection=(Control.ModifierKeys & Keys.Shift)!=0;
-            using(var dlg=new OpenFileDialog{Title=batchSelection?"Choose images for separate sheets":"Choose sticker artwork",Filter="Sticker artwork (*.png, *.webp)|*.png;*.webp",Multiselect=true}) {
+            using(var dlg=new OpenFileDialog{Title=batchSelection?"Choose images for separate sheets":"Choose sticker artwork",Filter=Engine.ArtworkFilter,Multiselect=true}) {
                 if(File.Exists(InputText))dlg.InitialDirectory=Path.GetDirectoryName(Path.GetFullPath(InputText));
                 if(dlg.ShowDialog(this)==DialogResult.OK)OpenArtwork(dlg.FileNames,batchSelection);
                 else if(pending)ArmPreview(15);
@@ -165,7 +167,7 @@ namespace StickerSheet {
             }
         }
         void PickFolder(object sender,EventArgs args) {
-            var dir=ChooseDirectory("Choose a folder of PNG or WebP images",InputText);
+            var dir=ChooseDirectory("Choose a folder of PNG, WebP or JPEG images",InputText);
             if(dir!=null)SetInput(new[]{dir});
         }
         void PickOutput(object sender,EventArgs args) {
@@ -200,14 +202,16 @@ namespace StickerSheet {
         void ShowResult(Result result) {
             bool single=result.sheet==null;
             bool changed=current!=result;
+            surface.Single=single;
             if(changed)surface.ShowImage(single?result.detail:result.sheet);
             current=result;
-            surface.Single=single;
             surface.Cursor=Cursors.Default;
             UpdateSummary(result);
             if(changed)surface.Update();
             if(result.design!=null && result.design.stickers!=null)Write(MixSummary(result.design));
             else Write(result.info.Summary());
+            if(single && result.info.removed_white_pixels>0)
+                Write(String.Format("Edge Detection cleared {0:N0} pixels.",result.info.removed_white_pixels));
             if(result.info.missing_insets>0)Write(result.info.SpacingHint());
             if(result.design!=null && result.design.stickers==null && result.design.edits.Length>0) {
                 int count=result.design.edits.Count(m=>!m.guard && (
@@ -215,15 +219,35 @@ namespace StickerSheet {
                 if(count!=0)Write(count+(count==1?" outline adjustment applied.":" outline adjustments applied."));
                 if(count<result.design.edits.Count(m=>!m.guard)) Write("Edits for hidden lines are preserved.");
             }
-            if(result.info.removed_white_pixels>0)Write("Removed exterior white border.");
+        }
+        // Single and batch inputs share their import mode. Each mixed design
+        // carries its own mode in Job.border and restores it on selection.
+        string loadedEdge="none";
+        int loadedAggression=50;
+        readonly Dictionary<string,Tuple<string,int>> batchEdges=new Dictionary<string,Tuple<string,int>>(StringComparer.OrdinalIgnoreCase);
+        string EdgeForNewFiles {get{return MakerSettings.EdgeModes[edge.SelectedIndex];}}
+        void CaptureImportEdge() {
+            loadedEdge=EdgeForNewFiles;loadedAggression=AggressionForNewFiles;
+            batchEdges.Clear();
+        }
+        void ReadLoadedEdge(Job item) {
+            Tuple<string,int> saved;
+            if(Batch && batchEdges.TryGetValue(item.source,out saved)) {
+                item.border=saved.Item1;item.aggression=saved.Item2;
+            } else {
+                item.border=loadedEdge;item.aggression=loadedAggression;
+            }
         }
         Job NewJob(string source) {
-            return new Job {source=source,trim=trim.Thousandths,size=size.Value,inner=inner.Thousandths,outer=outer.Thousandths,
-                border=border.SelectedIndex==0?"remove":"keep",gap=gap.Thousandths,join=join.Value,
+            var item=new Job {source=source,trim=trim.Thousandths,size=size.Value,inner=inner.Thousandths,outer=outer.Thousandths,
+                gap=gap.Thousandths,join=join.Value,
                 blue=blue.Select(b=>(int)b.Value).ToArray(),red=red.Select(b=>(int)b.Value).ToArray(),
                 paper=CurrentPaper,registration=CurrentRegistration,
                 draw_perimeter=perimeter.Checked,draw_dot=dot.Checked,
-                draw_blue=drawBlue.Checked,draw_red=drawRed.Checked,smoothness=(int)smooth.Value,edits=editStore.Get(source)};
+                draw_blue=drawBlue.Checked,draw_red=drawRed.Checked,smoothness=(int)smooth.Value};
+            ReadLoadedEdge(item);
+            item.edits=editStore.Get(source,item.border,item.aggression);
+            return item;
         }
         enum NextStep {Save, Studio, Preview}
         readonly SavedSheets savedSheets=new SavedSheets();
@@ -271,12 +295,18 @@ namespace StickerSheet {
                     try {
                         Job job=SheetJob(source);
                         string key=job.Key();
-                        job.balance=!job.manual && (next==NextStep.Preview ||
+                        job.balance=job.stickers==null && !job.manual && (next==NextStep.Preview ||
                             (sheetResult!=null && sheetResult.Matches(key,true)));
                         string path=batch?Engine.Suggested(source,dest):dest;
                         string existing=next==NextStep.Save?null:savedSheets.Find(job,key,path);
                         // Use a free pair of filenames when the rear changes or is cleared.
                         bool pair=next!=NextStep.Studio && RearOutput;
+                        // Print and Cut normally performs a final packing pass.
+                        // Once backs have been assigned, keep their exact front
+                        // positions, including a fast auto-fill preview.
+                        if(pair && job.balance && rearPlan!=null && rearPlan.Copies.Length!=0 &&
+                            sheetResult!=null && sheetResult.key==key && sheetResult.project!=null)
+                            job.balance=sheetResult.design.balance;
                         if(pair || (existing!=null && File.Exists(Engine.RearPath(existing))))existing=null;
                         if(existing!=null) {
                             lastSaved=existing;

@@ -1,8 +1,8 @@
 """Front editor scene in physical page coordinates.
 
 One cleaned bitmap and both curve families are shared by every copy of a
-design. The pose rotates local artwork coordinates clockwise about (0,0)
-before translating in mm. No rear logos or rear drawing are generated here.
+design. The optional fifth pose value scales those local coordinates before
+clockwise rotation about (0,0) and translation in mm. No rear drawing here.
 """
 import base64
 import hashlib
@@ -68,6 +68,16 @@ def describe(shapes, paper, registration, gap_mm, project=None):
                 pair_id=hashlib.sha256(project).hexdigest() if project is not None else None)
 
 
+def read_pose(p):
+    if (not isinstance(p, (list, tuple)) or len(p) not in (4, 5) or
+            any(type(v) not in (int, float) or not -1e8 < v < 1e8 for v in p) or
+            p[0] != int(p[0])):
+        raise ValueError('Invalid sticker position or rotation.')
+    if len(p) == 5 and not .01 <= p[4] <= 100:
+        raise ValueError('Invalid sticker scale.')
+    return (int(p[0]), *p[1:])
+
+
 def manual_poses(previous, counts):
     """Read exact per-copy poses. A bad edit must never silently repack."""
     if not isinstance(previous, (list, tuple)) or len(previous) != sum(counts):
@@ -75,13 +85,10 @@ def manual_poses(previous, counts):
     remaining = list(counts)
     poses = []
     for p in previous:
-        if (not isinstance(p, (list, tuple)) or len(p) != 4 or
-                any(type(v) not in (int, float) or not -1e8 < v < 1e8 for v in p)):
-            raise ValueError('Invalid sticker position or rotation.')
-        i, angle, x, y = p
-        if not (i == int(i) and 0 <= i < len(counts) and remaining[int(i)]):
+        pose = read_pose(p)
+        i = pose[0]
+        if not (0 <= i < len(counts) and remaining[i]):
             raise ValueError('Sticker designs have changed. Reopen the sheet editor.')
-        i = int(i)
         remaining[i] -= 1
-        poses.append((i, angle, x, y))
+        poses.append(pose)
     return poses

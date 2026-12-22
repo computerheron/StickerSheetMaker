@@ -9,7 +9,7 @@ type Point = [f64;2];
 pub unsafe extern "C" fn ssm_soften(points: *const Point, n: usize,
                                     rounds: usize, out: *mut Point) -> i32 {
     if points.is_null() || out.is_null() || !(3..=1_000_000).contains(&n)
-        || !(1..=10).contains(&rounds) { return 0; }
+        || !(1..=40).contains(&rounds) { return 0; }
     catch_unwind(|| {
         let input = slice::from_raw_parts(points,n);
         let output = slice::from_raw_parts_mut(out,n);

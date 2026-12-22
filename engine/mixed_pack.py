@@ -106,6 +106,14 @@ class _Sweep:
         self.right = np.minimum(right, x.max())
         self.rows = h*np.arange(self.n)
         self.cache = {}
+        self.turns = {}
+        # One hard-sort pass can need 76 turns per distinct design. A fixed
+        # 2048-turn limit used to drop the whole search back to Python at 27
+        # designs, then discard the profiles mid-pass. Scale the bound with
+        # page resolution so small stickers can share more orientations.
+        self.capacity = min(16384, (128 << 20)//(self.n*12+2048))
+        dy = (max(0, k-1)*h for k in range(self.pad+1))
+        self.clearance = np.array([max(0, gap*gap-d*d)**.5 for d in dy], dtype=np.float64)
         self.aligned = [_aligned(p) for p in edges]
         # The real marker is next to a stepped corner. Where no lane can
         # pass between the dot and the wall, fold it into the wall once.
@@ -133,15 +141,20 @@ class _Sweep:
         choice = None
         if w <= self.width+1e-9 and h <= self.span+1e-9:
             m = min(int(h/self.h) + 1, self.n-2*self.pad)
-            raw = s._nest_strips(p-low, self.h, m)
-            a, b = s._nest_expand(raw, self.gap, self.h, self.pad)
             rows = int(max(0, self.span-h)/self.h)+1
-            limit = s._nest_offsets(self.right, b, False)[:rows]
-            choice = (angle, low, w, h, raw[1], a, b, limit)
+            points = p-low
+            profile = rust_pack.profile(self, points, m, rows)
+            if profile is None:
+                raw = s._nest_strips(points, self.h, m)
+                a, b = s._nest_expand(raw, self.gap, self.h, self.pad)
+                limit = s._nest_offsets(self.right, b, False)[:rows]
+                profile = raw[1], a, b, limit
+            choice = (angle, low, w, h, *profile)
         # Keep a mixed job with hundreds of distinct small designs from
         # retaining a full page of offsets for every single orientation.
-        if len(self.cache) >= 2048:
+        if len(self.cache) >= self.capacity:
             self.cache.clear()
+            self.turns.clear()
         self.cache[key] = choice
         return choice
 
@@ -439,7 +452,7 @@ def pack(edges, counts, sheet, dot, gap, hard=False, previous=None, notify=None,
 
 
 def pack_balanced(edges, counts, sheet, dot, gap, previous=None, notify=None, *,
-                  equal_additions=False):
+                  equal_additions=False, families=None):
     """Fill in fair rounds, then re-test individual additions after every sort.
 
     Equal Fill balances only the additions. Automatic previews balance the
@@ -449,8 +462,9 @@ def pack_balanced(edges, counts, sheet, dot, gap, previous=None, notify=None, *,
     notify = notify or (lambda _: None)
     if sum(counts) > 4096:
         raise ValueError('Print and Cut supports up to 4096 stickers per sheet.')
-    # Bound retention on unusually large mixes with many distinct designs.
-    sort_boards = {} if len(edges) <= 8 else None
+    # The sweep bounds its rotation cache. Reuse it across every candidate
+    # count, especially the final one-per-design attempts on a crowded sheet.
+    sort_boards = {}
     best = pack(edges, counts, sheet, dot, gap, previous=previous, notify=notify,
                 _boards=sort_boards)
     totals = list(counts)
@@ -459,16 +473,25 @@ def pack_balanced(edges, counts, sheet, dot, gap, previous=None, notify=None, *,
     capacity = abs(s._area(sheet)) + 1e-7
     pitch = min(.65, max(.22, min(math.sqrt(a) for a in areas)/95))
     boards = []
+    # Different sizes of the same source have distinct packing outlines but
+    # share one quantity. Only the first size gets extra copies during fill.
+    fixed = [0]*len(counts)
+    eligible = range(len(totals))
+    if families is not None:
+        eligible = range(max(families)+1)
+        for i in range(len(eligible), len(counts)):
+            fixed[families[i]] += counts[i]
 
-    def priority(i, n):
+    def priority(i, total):
         # Keep the same starting point across all hard-sort passes. For
         # an odd last slot prefer the less represented design on a tie.
-        return (n-counts[i] if equal_additions else n, n, costs[i], i)
+        added = total - fixed[i] - counts[i]
+        return (added if equal_additions else total, total, costs[i], i)
 
     def candidates():
         # Use the same conservative area bound as pack().
         free = capacity - sum(n*c for n, c in zip(totals, costs))
-        queue = [priority(i, n) for i, n in enumerate(totals)]
+        queue = [priority(i, totals[i]+fixed[i]) for i in eligible]
         heapq.heapify(queue)
         order = []
         while queue and len(best)+len(order) < 4096:
@@ -483,8 +506,10 @@ def pack_balanced(edges, counts, sheet, dot, gap, previous=None, notify=None, *,
         # Each sweep tries a whole round-robin run. Mandatory copies come
         # first, so any longer prefix has all of them plus fair additions.
         if not boards:
-            boards.extend(_Sweep(edges, sheet, dot, gap, pitch, swap)
-                          for swap in (False, True))
+            for swap in (False, True):
+                if (pitch, swap) not in sort_boards:
+                    sort_boards[pitch, swap] = _Sweep(edges, sheet, dot, gap, pitch, swap)
+                boards.append(sort_boards[pitch, swap])
         required = [i for i in sorted(range(len(totals)), key=areas.__getitem__, reverse=True)
                     for _ in range(totals[i])]
         old = [_polygon(edges, p) for p in best]
@@ -518,7 +543,7 @@ def pack_balanced(edges, counts, sheet, dot, gap, previous=None, notify=None, *,
         # from using the final pocket. Test the new copy *inside* Hard Sort
         # so the existing sheet can move to make room for it.
         free = capacity - sum(n*c for n, c in zip(totals, costs))
-        for i in sorted(range(len(totals)), key=lambda i: priority(i, totals[i])):
+        for i in sorted(eligible, key=lambda i: priority(i, totals[i]+fixed[i])):
             if costs[i] > free:
                 continue
             request = totals.copy()
@@ -533,6 +558,37 @@ def pack_balanced(edges, counts, sheet, dot, gap, previous=None, notify=None, *,
         else:
             break
     return best
+
+
+def duplicate(outlines, rows, donor, paper, draw_dot, gap_thou):
+    """Place one copy around a fixed editor selection, without repacking it."""
+    from sheet_scene import read_pose
+    if not rows or type(donor) is not int or not 0 <= donor < len(rows):
+        raise ValueError('Choose a sticker on the sheet to duplicate.')
+    if len(rows) >= 4096:
+        raise NoRoom('A sheet can have up to 4096 stickers.')
+    poses = [read_pose(row) for row in rows]
+    edges = [np.asarray(points, dtype=float).reshape(-1, 2) for points in outlines]
+    sheet, dot = s._sheet_guides(draw_dot, paper)
+    gap = gap_thou*.0254
+    if not .05*25.4-1.e-6 <= gap <= 25.4 or any(not 0 <= p[0] < len(edges) for p in poses):
+        raise ValueError('Check the sheet gap and sticker list.')
+    frozen = [_polygon(edges, p[:4]) if len(p)==4 else
+              _rotate(edges[p[0]]*p[4], p[1])+p[2:4] for p in poses]
+    if not _valid(frozen, sheet, dot, gap+.004):
+        raise ValueError('Move overlapping stickers or fix sheet clearance before adding a copy.')
+    source = poses[donor]
+    shape = edges[source[0]]*(source[4] if len(source)>4 else 1.)
+    board = _Sweep([shape], sheet, dot, gap+.012, .32)
+    quarters = (0, 90, 180, 270)
+    # Prefer the original orientation. Keep each placed copy exactly where
+    # the user left it, including nonuniform sizes within a single design.
+    for angles, skyline in (((source[1],), True), (quarters, False),
+                            (tuple(range(0,360,15)), False)):
+        trial = board.arrange([0], angles, 1., frozen, skyline_only=skyline, partial=True)
+        if trial and _valid(frozen+[_polygon([shape], trial[0])], sheet, dot, gap+.004):
+            return [source[0], *map(float, trial[0][1:]), *source[4:]]
+    raise NoRoom('No open space for another copy. Move or shrink a sticker, or use Hard Sort.')
 
 
 def pack_up_to(edges, counts, sheet, dot, gap, index, limit=None, previous=None, notify=None):

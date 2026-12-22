@@ -132,27 +132,117 @@ impl Edge {
     }
 }
 
-pub fn fit(points: &[Pt], aspect: f64, degrees: f64, gap: f64) -> (Pt,Pt) {
-    // Pick the sticker's center in its own frame, independent of the logo
-    // angle. A rotating bounding box would move the pivot on asymmetric
-    // shapes, or even jump between lobes of a concave outline.
-    let (min,max) = bounds(points);
-    let (output,distance) = interior(points,(min+max)*0.5,(max-min)*0.5,gap.max(0.));
-    if distance <= gap.max(0.)+1e-10 { return (output,Pt(0.,0.)); }
-    let axis = Pt::angle(degrees);
-    let center = output.local(axis);
-    let local: Vec<_> = points.iter().map(|p| p.local(axis)).collect();
-    let (lo,hi) = if degrees == 0. { (min,max) } else { bounds(&local) };
-    let shape: Vec<_> = edges(&local).map(|(a,b)| Edge::new(a-center,b-center)).collect();
-    let mut low = 0.;
+// Find a large rectangle of the right aspect in the entire silhouette.
+// One bit per cell keeps the search independent of image resolution. Exclude
+// every cell crossed by an edge, even a notch too small for a row sample.
+fn placement(points: &[Pt], lo: Pt, hi: Pt, aspect: f64, gap: f64) -> Option<Pt> {
+    const N: usize = 96;
+    let step = (hi-lo)*(1./(N-1) as f64);
+    let origin = lo-step*0.5;
+    let grid = |p: Pt| Pt((p.0-origin.0)/step.0,(p.1-origin.1)/step.1);
+    let mut rows = [0u128;N];
+    let mut boundary = [0u128;N];
+    for (a,b) in edges(points) {
+        let (a,b) = if a.1<=b.1 {(grid(a),grid(b))} else {(grid(b),grid(a))};
+        let x = |y:f64| if y<=a.1 {a.0} else if y>=b.1 {b.0}
+            else {a.0+(b.0-a.0)*((y-a.1)/(b.1-a.1))};
+        for j in a.1 as usize..=b.1 as usize {
+            let y = j as f64;
+            if a.1 <= y+0.5 && b.1 > y+0.5 {
+                rows[j] ^= u128::MAX << x(y+0.5) as usize;
+            }
+            let (l,r) = (x(y) as usize,x(y+1.) as usize);
+            boundary[j] |= (u128::MAX << l.min(r)) & (u128::MAX >> (127-l.max(r)));
+        }
+    }
+
+    // A monotone stack visits maximal free rectangles in one pass over
+    // the grid. Rank by logo width with clearance, not empty rectangle area.
+    let mut height = [0usize;N+1];
+    let mut stack = [(0usize,0usize);N];
+    let mut best = None;
+    let mut score = 0.;
+    let mut distance = f64::INFINITY;
+    for (j,&row) in rows.iter().enumerate() {
+        let free = row & !boundary[j];
+        let mut len = 0;
+        for x in 0..=N {
+            let h = if x<N && (free>>x)&1!=0 {height[x]+1} else {0};
+            height[x] = h;
+            let mut left = x;
+            while len>0 && stack[len-1].1>h {
+                len-=1;
+                let (start,run) = stack[len];
+                left=start;
+                let width = (step.0*(x-start) as f64-2.*gap)
+                    .min((step.1*run as f64-2.*gap)*aspect);
+                if width<=0. || width<score { continue; }
+                let c = origin+Pt(step.0*(x+start) as f64,step.1*(2*(j+1)-run) as f64)*0.5;
+                let d = (c-(lo+hi)*0.5).length2();
+                if width>score || d<distance {
+                    best=Some(c);
+                    score=width;
+                    distance=d;
+                }
+            }
+            if h>0 && (len==0 || stack[len-1].1<h) {
+                stack[len]=(left,h);
+                len+=1;
+            }
+        }
+    }
+    best
+}
+
+// Grow to the actual segments, independent of the coarse grid resolution.
+fn fit_at(points: &[Pt], center: Pt, lo: Pt, hi: Pt, aspect: f64, gap: f64) -> f64 {
+    if !inside(center,points) { return 0.; }
     let mut high = ((hi.0-center.0).min(center.0-lo.0)-gap).min(
         ((hi.1-center.1).min(center.1-lo.1)-gap)*aspect);
-    for _ in 0..32 {
-        let w = (low+high)*0.5;
-        let half = Pt(w,w/aspect);
-        if shape.iter().all(|s| s.permits(half,gap)) { low = w; } else { high = w; }
+    if high<=0. { return 0.; }
+    // As the width shrinks, every edge already cleared stays clear. Only
+    // bisect when a segment actually tightens the current size limit.
+    for (a,b) in edges(points) {
+        let edge = Edge::new(a-center,b-center);
+        if edge.permits(Pt(high,high/aspect),gap) { continue; }
+        let mut low = 0.;
+        for _ in 0..32 {
+            let w = (low+high)*0.5;
+            if edge.permits(Pt(w,w/aspect),gap) { low=w; } else { high=w; }
+        }
+        high=low;
+        if high==0. { break; }
     }
-    (output,Pt(low*2., low*2./aspect))
+    high
+}
+
+pub fn fit(points: &[Pt], aspect: f64, degrees: f64, gap: f64) -> (Pt,Pt) {
+    let (lo,hi) = bounds(points);
+    let half = (hi-lo)*0.5;
+    let mid = (lo+hi)*0.5;
+    if half.0.min(half.1)<=gap.max(0.)+1e-10 { return (mid,Pt(0.,0.)); }
+    let mut center = mid;
+    let mut width = fit_at(points,mid,lo,hi,aspect,gap);
+    let limit = (half.0-gap).min((half.1-gap)*aspect);
+    if width < limit-1e-9 {
+        if let Some(candidate) = placement(points,lo,hi,aspect,gap) {
+            let w = fit_at(points,candidate,lo,hi,aspect,gap);
+            if w > width+1e-9 { center=candidate; width=w; }
+        }
+        // A sliver with less than a grid cell of spare space can still fit.
+        if width==0. {
+            let (p,d) = interior(points,mid,half,gap.max(0.));
+            if d>gap.max(0.)+1e-10 { center=p; width=fit_at(points,p,lo,hi,aspect,gap); }
+        }
+    }
+    // Find the pivot in the sticker's own frame, independent of later turns.
+    if degrees!=0. && width>0. {
+        let axis = Pt::angle(degrees);
+        let local: Vec<_> = points.iter().map(|p| p.local(axis)).collect();
+        let (min,max) = bounds(&local);
+        width=fit_at(&local,center.local(axis),min,max,aspect,gap);
+    }
+    (center,Pt(width*2.,width*2./aspect))
 }
 
 pub fn cuts(points: &[Pt], base: f64, degrees: f64, shift: Pt, overrun: f64) -> Option<[Pt;4]> {

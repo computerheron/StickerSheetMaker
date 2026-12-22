@@ -1,10 +1,10 @@
 # Sticker Sheet Maker
 
-**[Download for Windows 10 and 11 (64-bit ZIP)](https://github.com/computerheron/StickerSheetMaker/releases/download/v0.9.14/StickerSheetMaker.zip)** · [Prerelease notes](https://github.com/computerheron/StickerSheetMaker/releases/tag/v0.9.14)
+**[Download for Windows 10 and 11 (64-bit ZIP)](https://github.com/computerheron/StickerSheetMaker/releases/download/v0.9.17/StickerSheetMaker.zip)** · [Prerelease notes](https://github.com/computerheron/StickerSheetMaker/releases/tag/v0.9.17)
 
-Build sticker sheets from PNG or WebP artwork on Windows x64. Arrange copies, edit contour cuts, and place readable logos on the reverse. The companion app opens the resulting Silhouette Studio projects for print preview and USB cutting.
+Build sticker sheets from PNG, WebP or JPEG artwork on Windows x64. Arrange copies, edit contour cuts, and place readable logos on the reverse. The companion app opens the resulting Silhouette Studio projects for print preview and USB cutting.
 
-**Prerelease** · Sheet Maker 0.9.14 · Print and Cut 0.8.2
+**Prerelease** · Sheet Maker 0.9.17 · Print and Cut 0.8.4
 
 [Screenshots](#screenshots) · [GNU GPL v3.0 or later](#license)
 
@@ -17,11 +17,17 @@ Both applications run offline. Keep the two executables and the `engine`, `runti
 - [Quick start](QuickStart.txt) covers a first sheet.
 - [User guide](Readme.txt) covers registration, calibration, paper size, back artwork and device settings.
 
-In **Edit → Sheet**, Delete removes selected copies with their backs. In **Edit → Back**, Delete clears the highlighted logos or blue cut pairs while keeping the front artwork. Ctrl+Z restores the change. Choose **Apply** to keep it or **Cancel** to discard the draft.
+Choose **Edge Detection** before importing artwork or open **Edit → Sticker** to adjust a loaded design. Increase **Aggression** to remove more background or shadow. Lower it to protect fine details. The preview updates automatically, including detached pieces and interior gaps. Each detection pass smooths the cut lines using **Smoothness**, which defaults to 100. Choose **Apply** to keep the result for every copy of that design.
+
+The first sheet uses one copy per file. Use **+**, **Max** or **Equal Fill** for more. **Include** and **Exclude** update the cuts when you release the brush. **Erase** removes artwork from the print and leaves the cut lines in place. **Smooth** softens the unlocked lines under the brush. In **Rear Logos**, choose **Add Text** to make a text logo or add a caption below an image. The group fits each sticker automatically.
+
+In **Edit → Sheet**, click a name to select matching stickers. Use the quantity buttons to add or remove copies. Drag a corner of the dotted selection box to resize the group. Delete removes selected copies with their backs.
+
+In **Edit → Back**, Delete clears the highlighted logos or blue cut pairs while keeping the front artwork. Ctrl+Z restores the change. Choose **Apply** to keep it or **Cancel** to discard the draft.
 
 ## Screenshots
 
-With **Overall size** set to **2.5 inches** and **Smoothness** at **100**, Sheet Maker fits 18 birds on a 12 × 12 inch sheet. The cut paths are exactly as generated.
+These screenshots show version 0.9.14 with the original generated cut paths. To try the same layout in 0.9.17, open the bird image, set **Overall size** to **2.5 inches** and **Smoothness** to **100**, then choose **Max** on a 12 × 12 inch sheet.
 
 ![Sticker Sheet Maker showing the bird sticker with red inner and blue outer cut lines beside the size and spacing controls](docs/screenshots/sheet-maker.webp)
 

@@ -21,7 +21,8 @@ namespace StickerSheet {
         readonly Stack<Result> previous=new Stack<Result>(),following=new Stack<Result>();
         bool Dirty {get{return original!=current;}}
         bool HasMoves {get{return job.edits.Length!=0;}}
-        bool HasPending {get{return settings.Pending(job) || view.HasPaint;}}
+        bool GlobalSmoothPending {get{return view.PaintMode!=EditView.SmoothTool && settings.SmoothPending;}}
+        bool HasPending {get{return settings.SpacingPending(job) || GlobalSmoothPending;}}
         string activity;
         bool closeRequested;
         readonly Panel toolbar=new Panel();
@@ -56,31 +57,31 @@ namespace StickerSheet {
             AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
             ClientSize=new Size(980,748);
             MinimumSize=SizeFromClientSize(new Size(980,608));
-            toolbar.Width=ClientSize.Width;toolbar.Dock=DockStyle.Top;toolbar.Height=132;
+            toolbar.Width=ClientSize.Width;toolbar.Dock=DockStyle.Top;toolbar.Height=175;
             settings=new EditorValues(design,tip);
             settings.SetBounds(0,47,ClientSize.Width,44);
             settings.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
             toolbar.Controls.Add(settings);
             lockRed.SetBounds(12,8,86,31);lockBlue.SetBounds(99,8,93,31);
             toolbar.Controls.Add(lockBlue);toolbar.Controls.Add(lockRed);
-            tip.SetToolTip(lockBlue,"Hold blue fixed while dragging red. Paint, spacing changes and Smooth apply to both colors.");
-            tip.SetToolTip(lockRed,"Hold red fixed while dragging blue. Paint, spacing changes and Smooth apply to both colors.");
+            tip.SetToolTip(lockBlue,"Hold blue fixed for Drag and Smooth. Include, Exclude, spacing changes and Smooth all apply to both colors.");
+            tip.SetToolTip(lockRed,"Hold red fixed for Drag and Smooth. Include, Exclude, spacing changes and Smooth all apply to both colors.");
             LabelAt("Radius",195,51);radius.SetBounds(247,12,72,26);toolbar.Controls.Add(radius);
             const string radiusHelp="Drag radius in inches. A larger radius spreads the movement along more of the cut.";
             tip.SetToolTip(radius,radiusHelp);
             foreach(Control c in radius.Controls)tip.SetToolTip(c,radiusHelp);
             LabelAt("in",322,23);
             redraw=AddButton(toolbar,"Redraw",348,74,delegate{Redraw(false);},
-                "Refit only the areas you dragged, painted or erased. Other curves keep their shape.\nChanged outline spacing applies to the entire sticker.");
-            smoothAll=AddButton(toolbar,"Smooth",426,74,delegate{Redraw(true);},
-                "Smooth the entire drawing using the Smoothness slider, including both outlines and interior holes.\nApplies pending paint and outline spacing first.");
-            undo=AddButton(toolbar,"Undo",511,53,delegate{UndoMove();},"Undo the last stroke or adjustment (Ctrl+Z).");
-            redo=AddButton(toolbar,"Redo",567,53,delegate{RedoMove();},"Redo the last stroke or adjustment (Ctrl+Y).");
-            reset=AddButton(toolbar,"Reset",623,55,delegate{ResetMoves();},"Clear all adjustments for this image. Undo restores them.");
-            AddButton(toolbar,"−",688,29,delegate{view.Magnify(.8f);},"Zoom out").AccessibleName="Zoom out";
-            zoom.SetBounds(717,8,52,31);toolbar.Controls.Add(zoom);
-            AddButton(toolbar,"+",769,29,delegate{view.Magnify(1.25f);},"Zoom in").AccessibleName="Zoom in";
-            AddButton(toolbar,"Fit",801,42,delegate{view.Fit();},"Fit the entire sticker in the window.");
+                "Refit only the areas you dragged.\nChanged outline spacing applies to the entire sticker.");
+            smoothAll=AddButton(toolbar,"Smooth all",426,94,delegate{Redraw(true);},
+                "Smooth the entire drawing using the Smoothness slider, including both outlines and interior holes.\nApplies pending outline spacing first.");
+            undo=AddButton(toolbar,"Undo",531,53,delegate{UndoMove();},"Undo the last stroke or adjustment (Ctrl+Z).");
+            redo=AddButton(toolbar,"Redo",587,53,delegate{RedoMove();},"Redo the last stroke or adjustment (Ctrl+Y).");
+            reset=AddButton(toolbar,"Reset",643,55,delegate{ResetMoves();},"Clear all adjustments for this image. Undo restores them.");
+            AddButton(toolbar,"−",708,29,delegate{view.Magnify(.8f);},"Zoom out").AccessibleName="Zoom out";
+            zoom.SetBounds(737,8,52,31);toolbar.Controls.Add(zoom);
+            AddButton(toolbar,"+",789,29,delegate{view.Magnify(1.25f);},"Zoom in").AccessibleName="Zoom in";
+            AddButton(toolbar,"Fit",821,42,delegate{view.Fit();},"Fit the entire sticker in the window.");
             var foot=new Panel{Dock=DockStyle.Bottom,Height=60};
             foot.Width=ClientSize.Width;
             pickerPanel.SetBounds(12,3,212,54);
@@ -102,6 +103,7 @@ namespace StickerSheet {
             settings.Changed=delegate{problem=null;UpdateState();};
             lockBlue.CheckedChanged+=delegate{UpdateLocks();};
             lockRed.CheckedChanged+=delegate{UpdateLocks();};
+            BuildEdgeControls();
             BuildPainter();
             UpdateLocks();
             radius.ValueChanged+=delegate{view.Radius=radius.Thousandths;view.Invalidate();};
@@ -121,8 +123,8 @@ namespace StickerSheet {
             view.Dock=DockStyle.Fill;
             view.Radius=radius.Thousandths;
             view.Released=CommitPull;
+            view.BrushReleased=CommitBrush;
             view.StateChanged=delegate{if(view.Delta!=null)problem=null;UpdateState();};
-            view.PaintChanged=delegate{problem=null;UpdateState();};
         }
         public void ConfigurePicker(string[] names,int selected,Func<int,Task<Result>> load,Action<int,Result> commit) {
             if(names==null || names.Length<2)return;
@@ -173,7 +175,7 @@ namespace StickerSheet {
             try {
                 Result applied=null;
                 if(save) {
-                    // Check pending paint and slider changes on a private job.
+                    // Check pending slider changes on a private job.
                     // Failure leaves strokes and undo history intact.
                     applied=await CheckPreview(HasPending?RedrawJob(null):job);
                     if(IsDisposed)return;
@@ -202,6 +204,7 @@ namespace StickerSheet {
                 stickerPicker.SelectedIndex=stickerIndex=target;
                 UpdateTitle();
                 settings.Restore(job);
+                RestoreEdgeControls();
                 UpdateLocks();SyncBrushLimit();SelectMode(null);
             } finally {ResumeLayout(true);}
             view.Fit();
@@ -216,7 +219,7 @@ namespace StickerSheet {
             get {
                 for(int i=job.edits.Length-1;i>=0;i--) {
                     var e=job.edits[i];
-                    if(e.guard)continue;
+                    if(e.guard || EditView.ArtworkEdit(e))continue;
                     return !e.redraw;
                 }
                 return false;
@@ -232,25 +235,24 @@ namespace StickerSheet {
             button.UseVisualStyleBackColor=!pending;
         }
         void UpdateState() {
-            bool active=!onSheet, staged=HasPending;
+            bool active=!onSheet && !updatingEdge, staged=HasPending;
             UpdateNavigation();
             stickerPicker.Enabled=active && !Checking;
-            undo.Enabled=active && (view.HasPaint || previous.Count!=0 || HasMoves);
-            redo.Enabled=active && (view.CanRestoreStroke || (!view.HasPaint && following.Count!=0));
+            undo.Enabled=active && (previous.Count!=0 || HasMoves);
+            redo.Enabled=active && following.Count!=0;
             reset.Enabled=active && HasMoves;
             lockBlue.Enabled=active && job.draw_blue;lockRed.Enabled=active && job.draw_red;
             radius.Enabled=active && !view.Painting && view.Target!=null;
             settings.Enabled=active && (job.draw_blue || job.draw_red);
-            paintBar.Enabled=settings.Enabled;
-            apply.Enabled=!Checking && (onSheet || !view.HasPaint);
-            AcceptButton=view.HasPaint?redraw:apply;
-            clearPaint.Enabled=view.HasPaint || view.CanRestoreStroke;
-            bool spacing=settings.SpacingPending(job), smoothing=settings.SmoothPending(job);
-            bool local=spacing || view.HasPaint || HasUnrefittedDrag || view.ReplayError!=null;
+            paintBar.Enabled=active;
+            foreach(var button in modes)button.Enabled=job.draw_blue || job.draw_red || (string)button.Tag==EditView.EraseTool;
+            apply.Enabled=!Checking;
+            bool spacing=settings.SpacingPending(job), smoothing=GlobalSmoothPending;
+            bool local=spacing || HasUnrefittedDrag || view.ReplayError!=null;
             // Keep the tooltip available before the first edit, too.
             redraw.Enabled=active && (job.draw_blue || job.draw_red);
             smoothAll.Enabled=active && (job.draw_blue || job.draw_red);
-            Highlight(redraw,spacing || view.HasPaint || (smoothing && local));
+            Highlight(redraw,spacing || (smoothing && local));
             Highlight(smoothAll,smoothing);
             zoom.Text=view.ZoomPercent+"%";
             string issue=problem??(active?view.ReplayError:null);
@@ -260,24 +262,34 @@ namespace StickerSheet {
             int count=job.edits.Count(m=>!m.guard);
             string summary=count==0?"Apply or close to save your edits.":String.Format("{0} adjustment{1}   ·   Apply or close to save.",count,count==1?"":"s");
             string message=onSheet && layoutEditor!=null?layoutEditor.Hint:
-                !job.draw_blue && !job.draw_red?"Both sticker lines are off. Enable a cut on the main screen to edit it.":
-                view.Delta??(view.HasPaint?PaintingHint():null)??(spacing?"New spacing pending. Redraw applies the offsets to the sticker. Smooth also refits the whole drawing.":
-                smoothing?"Smoothness pending. Press Smooth for the entire drawing."+(local?" Redraw uses it only on edited areas.":""):
+                view.PaintMode==EditView.EraseTool?PaintingHint():
+                !job.draw_blue && !job.draw_red?"Use Erase to edit artwork. Enable a cut on the main screen to edit its outline.":
+                view.Delta??(spacing?"New spacing pending. Redraw applies the offsets to the sticker. Smooth all also refits the whole drawing.":
+                smoothing?"Smoothness pending. Press Smooth all for the entire drawing."+(local?" Redraw uses it only on edited areas.":""):
                 PaintingHint()!=null?PaintingHint():
                 view.Target==null?"All visible lines are locked. Uncheck a lock to edit that color.":
                 which+" Wheel to zoom. Right-drag to pan.\n"+summary);
             hint.Text=checking?activity:(issue??(warning!=null?warning+"\n"+summary:message));
             if(view.Delta==null)tip.SetToolTip(hint,hint.Text);
         }
-        void ShowFrame(Result frame,bool sync,int? localStrength=null) {
+        void ShowFrame(Result frame,bool sync) {
+            // A local refit has no new bitmap. Share the compressed original
+            // through history, and replace it only when the crop changes.
+            if(frame.detail==null)frame.detail=current.detail;
+            if(frame.info.crop_px==null)frame.info.crop_px=current.info.crop_px;
+            bool newArt=frame.detail!=current.detail;
+            if(newArt)view.ReplaceArtwork(frame,current.info.crop_px);
             current=frame;
+            RestoreEdgeControls();
             if(sync) {
                 var display=job.Copy();
-                if(localStrength.HasValue)display.smoothness=localStrength.Value;
+                var last=job.edits.LastOrDefault(e=>!EditView.ArtworkEdit(e));
+                if(!newArt && last!=null && last.local && last.strength.HasValue)display.smoothness=last.strength.Value;
                 settings.Restore(display);
             }
             view.LoadLines(job,frame.info);SyncBrushLimit();
-            if(sync && view.ZoomPercent==100)view.Fit();
+            if(newArt)view.ReframeArtwork();
+            else if(sync && view.ZoomPercent==100)view.Fit();
             UpdateState();
         }
         void BeginCheck(string what) {
@@ -285,16 +297,14 @@ namespace StickerSheet {
             toolbar.Enabled=view.Enabled=apply.Enabled=cancel.Enabled=false;
             UpdateState();
         }
-        void EndCheck() {
+        void EndCheck(bool focus=true) {
             if(IsDisposed)return;
             checking=false;toolbar.Enabled=view.Enabled=apply.Enabled=cancel.Enabled=true;
-            UpdateState();FocusSide();
+            UpdateState();if(focus)FocusSide();
             FinishPendingClose();
         }
         async void UndoMove() {
             if(checking || view.Capture)return;
-            if(view.HasPaint){view.UndoStroke();return;}
-            if(view.CanRestoreStroke)view.ClearStrokes();
             problem=null;
             bool sync=!HasPending;
             if(previous.Count!=0) {
@@ -319,19 +329,18 @@ namespace StickerSheet {
         }
         void RedoMove() {
             if(checking || view.Capture)return;
-            if(view.CanRestoreStroke){view.RestoreStroke();return;}
-            if(following.Count==0 || view.HasPaint)return;
+            if(following.Count==0)return;
             problem=null;
             previous.Push(current);ShowFrame(following.Pop(),!HasPending);
         }
         void ResetMoves() {
             if(!HasMoves || checking || onSheet || view.Capture)return;
             var check=job.Copy();check.edits=new MoveEdit[0];
-            Commit(check,false,"Restoring the original outlines…");
+            Commit(check,false,"Restoring the original artwork and outlines…");
         }
         protected override bool ProcessCmdKey(ref Message msg,Keys keyData) {
-            if(Checking)return true;
-            if(stickerPicker.DroppedDown)return base.ProcessCmdKey(ref msg,keyData);
+            if(Checking && !(updatingEdge && edgeBar.ContainsFocus))return true;
+            if(Checking || stickerPicker.DroppedDown || edgeMode.DroppedDown)return base.ProcessCmdKey(ref msg,keyData);
             if(keyData==Keys.Escape){Discard();return true;}
             if(keyData==(Keys.Control|Keys.Tab) || keyData==(Keys.Control|Keys.Shift|Keys.Tab)) {
                 int offset=(keyData&Keys.Shift)==0?1:2;
@@ -349,24 +358,23 @@ namespace StickerSheet {
         }
         void Redraw(bool entire) {
             if(checking || leaving || IsDisposed || onSheet || view.Capture)return;
-            if(!entire && !view.HasPaint && !HasUnrefittedDrag &&
+            if(!entire && !HasUnrefittedDrag &&
                 !settings.SpacingPending(job) && view.ReplayError==null) {
-                hint.Text="No edited areas to redraw. Drag, paint or erase first. Use Smooth to refit the whole drawing.";
+                hint.Text="No pending areas to redraw. Use Smooth all to refit the whole drawing.";
                 tip.SetToolTip(hint,hint.Text);
                 return;
             }
             Commit(RedrawJob(entire),true,entire?"Smoothing the entire drawing…":"Redrawing edited areas and checking clearances…");
         }
-        Job RedrawJob(bool? whole) {
+        Job RedrawJob(bool? whole,PaintStroke stroke=null) {
             var check=job.Copy();
             settings.ReadInto(check);
             int strength=check.smoothness;
             // On a switch, a local redraw's displayed strength is already
             // applied. Only a fresh smoothness change requests global Smooth.
             if(!whole.HasValue) {
-                var last=job.edits.LastOrDefault();
-                bool changed=strength!=job.smoothness && !(last!=null && last.local && last.strength==strength);
-                if(!changed && !view.HasPaint && check.inner==job.inner && check.outer==job.outer)return job;
+                bool changed=GlobalSmoothPending;
+                if(!changed && check.inner==job.inner && check.outer==job.outer)return job;
                 whole=changed;
             }
             bool entire=whole.Value;
@@ -374,9 +382,30 @@ namespace StickerSheet {
             // the source contours. Store that strength with just this edit.
             if(!entire)check.smoothness=job.smoothness;
             var operation=new MoveEdit{line=Role.Both,redraw=true,local=!entire,smooth=entire,
-                                       strength=strength,paint=view.PendingPaint};
+                                       strength=strength,paint=stroke==null?null:new[]{stroke}};
             check.edits=job.edits.Concat(new[]{operation}).ToArray();
             return check;
+        }
+        void CommitBrush(PaintStroke stroke) {
+            if(onSheet || checking || leaving || IsDisposed)return;
+            if(stroke.mode==EditView.EraseTool) {
+                // No geometry changed. Keep the checked contours and update the
+                // editor bitmap immediately, including on undo and redo.
+                var next=job.Copy();
+                next.edits=job.edits.Concat(new[]{new MoveEdit{line=Role.Both,redraw=true,brush=stroke}}).ToArray();
+                previous.Push(current);following.Clear();problem=null;
+                ShowFrame(new Result{design=next,info=current.info},false);
+                return;
+            }
+            if(stroke.mode!=EditView.SmoothTool) {
+                Commit(RedrawJob(false,stroke),true,"Applying the stroke to the cut lines.");
+                return;
+            }
+            if(view.Target==null)return;
+            var check=settings.SpacingPending(job)?RedrawJob(false):job.Copy();
+            var operation=new MoveEdit{line=view.Target,redraw=true,local=true,strength=settings.Strength,brush=stroke};
+            check.edits=check.edits.Concat(new[]{operation}).ToArray();
+            Commit(check,true,"Smoothing the brushed area.");
         }
         void CommitPull(MoveEdit move) {
             var check=job.Copy();
@@ -390,10 +419,15 @@ namespace StickerSheet {
             try {
                 var result=await Task.Run(()=>Engine.Run(check,check.Key(true),CancellationToken.None,delegate{},true,"redraw"));
                 if(IsDisposed)return;
-                previous.Push(current);following.Clear();
-                if(sync || check.edits.Length==0)view.ClearStrokes();
+                // Missing a cut or brushing a straight span leaves the redo stack intact.
                 var last=check.edits.LastOrDefault();
-                ShowFrame(result,sync,last!=null && last.local?last.strength:null);
+                if(last!=null && last.brush!=null && check.edits.Length==job.edits.Length+1) {
+                    var refit=current.info.refits==null?null:current.info.refits.LastOrDefault();
+                    var before=refit!=null && refit.contours!=null?refit.contours:current.info.contours;
+                    if(before!=null && before.Select(c=>c.xy).SequenceEqual(result.info.contours.Select(c=>c.xy)))return;
+                }
+                previous.Push(current);following.Clear();
+                ShowFrame(result,sync);
             } catch(Exception ex) {
                 if(IsDisposed)return;
                 view.LoadLines(job,current.info);problem=ex.Message;

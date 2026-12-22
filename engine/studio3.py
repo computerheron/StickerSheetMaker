@@ -1,8 +1,8 @@
-"""Silhouette Studio 5.0.414 PNG and WebP sticker sheets on US Letter or 12 x 12 inch media.
+"""Silhouette Studio 5.0.414 PNG, JPEG and WebP sticker sheets on US Letter or 12 x 12 inch media.
 
 Usage:
     python studio3.py sticker.png sheet.studio3 [--legacy-blue-inner] [--overall 2.5 | --size 2.6]
-                      [--inner-in 0.030] [--outer-in 0.025] [--border auto|remove|keep]
+                      [--inner-in 0.030] [--outer-in 0.025] [--border none|background|shadow|shadow_border]
     python studio3.py layout.json result.studio3 [--preset dual|38-8-1|16-8-1] [--preview preview.png]
     python studio3.py result.studio3
     python studio3.py --help
@@ -10,7 +10,7 @@ Usage:
 Example input: {"units":"in","objects":[{"type":"circle","x":1,"y":1,"width":2}]}
 The template, SVG path parser, preview writer and Windows font helper are embedded.
 Registration defaults to the four-corner Base marks. The sheet cut and print-only dot default to on.
-PNG and WebP sheets default to red inner and sheet cuts (38-8-1) and blue outer cuts (16-8-1).
+Image sheets default to red inner and sheet cuts (38-8-1) and blue outer cuts (16-8-1).
 Use --legacy-blue-inner for the original blue inner and red outer layout.
 Check both active materials in Send before cutting.
 This is a narrow template-based writer. It is not a general-purpose project editor.
@@ -415,6 +415,41 @@ def _print_only_dot():
 PRINT_ONLY_DOT = _print_only_dot()
 
 
+def dot_record(paper, flip=None):
+    """Move the native, print-only ellipse to the same physical paper corner."""
+    if flip is None:
+        return PRINT_ONLY_DOT
+    axis = ('x', 'y').index(flip)
+    rec = bytearray(PRINT_ONLY_DOT)
+    tr = end(rec, 6)
+    flat = tr + 65
+    stop = end(rec, flat)
+    # A translation preserves the ellipse's local geometry, winding, handles,
+    # native ID, and Ignore action. Update the transform and cached page copy.
+    center = st.unpack_from('<f', rec, tr + 36 + 4*axis)[0]
+    delta = page_inches(paper)[axis]*25.4 - 2*center
+    for offset in (tr+8+12*axis, tr+36+4*axis):
+        st.pack_into('<f', rec, offset, st.unpack_from('<f', rec, offset)[0]+delta)
+    paths = read_geometry(rec[flat:stop], False)
+    for _, nodes in paths:
+        for node in nodes:
+            node[axis] += delta
+    rec[flat:stop] = geometry(paths)[1]
+    if len(rec) != len(PRINT_ONLY_DOT):
+        raise ValueError('Unexpected alignment dot geometry')
+    return bytes(rec)
+
+
+def saved_dot_flip(doc, paper):
+    """Recognize only calibrated rear placements. Earlier projects use the front position."""
+    if b'Sheet Maker rear 1' in doc:
+        stop = end(doc, table_at(doc)) - (end(BASE_DOC, 966)-end(BASE_DOC, DOT_AT))
+        for axis in ('x', 'y'):
+            if doc.startswith(dot_record(paper, axis), stop-len(PRINT_ONLY_DOT)):
+                return axis
+    return None
+
+
 KISS_PRESET = '16-8-1'
 DUAL = 'dual'
 BLUE = b'@line:0000FF'
@@ -769,7 +804,7 @@ def perimeter_record(red_kiss=True,paper='12x12'):
 def _assemble(items,thumbnail,preset,*,records=None,resource=None,
               blue_settings=BLUE_DEFAULT,red_settings=RED_DEFAULT,
               draw_perimeter=True,draw_dot=True,red_kiss=False,
-              paper='12x12',registration='5a',trims=None):
+              paper='12x12',registration='5a',trims=None,dot_flip=None):
     if hashlib.sha256(BLANK).hexdigest()!=TEMPLATE_SHA256:
         raise ValueError('Changed sticker template')
     if preset!=DUAL: raise ValueError('Sheet perimeter requires the line-color template')
@@ -788,7 +823,7 @@ def _assemble(items,thumbnail,preset,*,records=None,resource=None,
     after_outline=end(doc,OUTLINE_AT)
     outline=perimeter_record(red_kiss,paper) if draw_perimeter else b''
     # Two empty native layer pairs lie between the perimeter and dot.
-    tail=outline+doc[after_outline:DOT_AT]+(PRINT_ONLY_DOT if draw_dot else b'')+doc[end(doc,DOT_AT):stop]
+    tail=outline+doc[after_outline:DOT_AT]+(dot_record(paper,dot_flip) if draw_dot else b'')+doc[end(doc,DOT_AT):stop]
     keys=_line_keys(items,red_kiss)
     table=block(last(count+len(records))+doc[975:OUTLINE_AT]+b''.join(records)+tail)
     prefix=doc[18:79]+page_record(paper,registration)+doc[602:966]
@@ -1034,6 +1069,7 @@ def _thumb_chunk(kind, data):
 # text chunk in the project thumbnail carries the non-default rule to the
 # independent Print and Cut reader, even after this worker exits.
 _TRIM_KEY = b'StickerTrimThou\0'
+_COPY_TRIM_KEY = b'StickerCopyTrimThou\0'
 
 
 def _trim_preview(png,trims=None):
@@ -1048,16 +1084,51 @@ def _trim_preview(png,trims=None):
     return png[:33] + tag + png[33:]  # immediately after IHDR
 
 
-def _saved_trims(png):
-    if not png.startswith(b'tEXt' + _TRIM_KEY, 37):
-        return [25]
-    size = struct.unpack_from('>I',png,33)[0] - len(_TRIM_KEY)
-    start = 41 + len(_TRIM_KEY)
+def _scaled_trims(png, poses, trims):
+    """Keep scaled contour checks independent of the physical sheet gap.
+
+    A downsized curve can have smaller returns. Retain one texture per
+    design and record individual thresholds only when copies differ.
+    """
+    if not trims or not any(len(p)==5 and p[4]<1 for p in poses):
+        return png, trims
+    limits = list(trims)
+    copies = []
+    for p in poses:
+        i = p[0]
+        scale = min(1., p[4]) if len(p)==5 else 1.
+        value = math.floor(trims[i]*scale+1e-9)
+        copies.append(value)
+        limits[i] = min(limits[i], value)
+    if any(limits[p[0]]!=v for p,v in zip(poses,copies)):
+        tag = _thumb_chunk(b'tEXt', _COPY_TRIM_KEY + b','.join(b'%03d' % n for n in copies))
+        png = png[:33] + tag + png[33:]
+    return png, limits
+
+
+def _read_trims(png, key, offset):
+    if not png.startswith(b'tEXt' + key, offset+4):
+        return None
+    size = struct.unpack_from('>I',png,offset)[0] - len(key)
+    if not 3 <= size < 4*4096:
+        raise ValueError('Invalid saved trim distance')
+    start = offset+8+len(key)
     digits = bytes(png[start:start+size])
-    if (not 3 <= size < 4*4096 or not re.fullmatch(rb'[0-9]{3}(?:,[0-9]{3})*', digits)
-            or not png.startswith(_thumb_chunk(b'tEXt', _TRIM_KEY+digits), 33)):
+    if (not re.fullmatch(rb'[0-9]{3}(?:,[0-9]{3})*', digits)
+            or not png.startswith(_thumb_chunk(b'tEXt', key+digits), offset)):
         raise ValueError('Invalid saved trim distance')
     return [check_trim(int(n)) for n in digits.split(b',')]
+
+
+def _saved_trims(png):
+    return _read_trims(png, _TRIM_KEY, 33) or [25]
+
+
+def _copy_trims(png):
+    at = 33
+    if png.startswith(b'tEXt' + _TRIM_KEY, at+4):
+        at += 12 + struct.unpack_from('>I', png, at)[0]
+    return _read_trims(png, _COPY_TRIM_KEY, at)
 
 
 def _saved_trim(png):
@@ -1258,7 +1329,7 @@ def inspect_file(blob):
         if ident in FIXTURES:
             role,ref_pos,fill,wanted=FIXTURES[ident]
             ref=BASE_DOC[ref_pos:end(BASE_DOC,ref_pos)]
-            if dual and role=='red_dot': ref=PRINT_ONLY_DOT
+            if dual and role=='red_dot': ref=dot_record(paper,saved_dot_flip(doc,paper))
             if role=='outline': ref=perimeter_record(not dual or line!='#0000FF',paper)
             # Studio can update the selection metadata and serial on resave.
             if (mode!=wanted or r[:tr+60]!=ref[:tr+60] or r[q:tail]!=ref[q:tail]
@@ -1574,8 +1645,57 @@ def _outside_fill(passable):
     return out[1:-1,2:-2]
 
 
-def clean_sticker(image, border='auto', threshold=245):
-    """Crop the image and suppress only near-white connected to its exterior."""
+IMAGE_TYPES = ('PNG', 'JPEG', 'WEBP')
+IMAGE_SUFFIXES = ('.png', '.webp', '.jpg', '.jpeg')
+EDGE_MODES = ('none', 'background', 'shadow', 'shadow_border')
+
+
+def edge_policy(mode, aggression=50):
+    """Return the part of the import settings that can change the pixels."""
+    if type(aggression) is not int or not 0 <= aggression <= 100:
+        raise ValueError('Edge aggression must be a whole number from 0 to 100.')
+    return mode, aggression if mode in EDGE_MODES[1:] else 50
+
+
+def default_smoothness(mode):
+    # Preserve historical command-line inputs using the old white-border policy.
+    return 100 if mode in EDGE_MODES else 50
+
+
+def read_sticker(source, border, threshold=245, *, aggression=50):
+    """Use exactly the same upright pixels for tracing, previews and export."""
+    with Image.open(source) as image:
+        if image.format not in IMAGE_TYPES or getattr(image, 'is_animated', False):
+            raise ValueError('Choose a still PNG, JPG or WebP image.')
+        return clean_sticker(image, border, threshold, aggression=aggression)
+
+
+def _trim_art(image, box):
+    result = image if box == (0, 0, *image.size) else image.crop(box)
+    # The editor maps normalized strokes through upright, full-resolution
+    # source pixels when a different edge setting moves the cropped bounds.
+    result.info['crop_px'] = [box[0], box[1], result.width, result.height]
+    return result
+
+
+def clean_sticker(image, border='auto', threshold=245, *, aggression=50):
+    """Apply the import policy before trimming the transparent margins."""
+    border, aggression = edge_policy(border, aggression)
+    if border in EDGE_MODES:
+        rgba = ImageOps.exif_transpose(image).convert('RGBA')
+        alpha = rgba.getchannel('A')
+        removed = 0
+        if border != 'none':
+            import rust_edge
+            before = sum(alpha.histogram()[32:])
+            rgba = rust_edge.apply(rgba, border, aggression)
+            alpha = rgba.getchannel('A')
+            removed = max(0, before-sum(alpha.histogram()[32:]))
+        box = alpha.point([0]*32+[255]*224).getbbox()
+        if box is None or alpha.getextrema()[1] < 128:
+            raise ValueError('No opaque artwork found. Try adding the file with Edge Detection set to None.')
+        return _trim_art(rgba, box), removed
+    # Keep older command-line jobs and serialized inputs reproducible.
     if border not in ('auto','remove','keep') or not 0<=threshold<=255:
         raise ValueError('Invalid white border policy or threshold')
     pixels=np.asarray(ImageOps.exif_transpose(image).convert('RGBA')).copy()
@@ -1601,7 +1721,7 @@ def clean_sticker(image, border='auto', threshold=245):
         raise ValueError('No opaque art left. Try --border keep for white artwork.')
     image=Image.fromarray(pixels)
     box=Image.fromarray((alpha>=32).astype('uint8')).getbbox()
-    return image.crop(box),removed
+    return _trim_art(image,box),removed
 
 
 def _level_edges(a,level):
@@ -1651,8 +1771,8 @@ def _level_loops(field,level,x,y,u,v,coords):
         yield p
 
 
-def _level_ring(field,level):
-    """Trace the exterior only. Keep the high side connected in saddle cells."""
+def _level_ring(field,level,*,interiors=False):
+    """Trace the exterior and optionally the enclosed loops in the same pass."""
     x,y,dx,u,v,dy=_level_edges(field,level)
     coords=np.column_stack((np.r_[x+dx,u],np.r_[y,v+dy]))
     if len(coords)<3: raise ValueError('No traceable sticker outline')
@@ -1673,7 +1793,11 @@ def _level_ring(field,level):
         j=(p[:,1]>y)!=(q[:,1]>y)
         if np.count_nonzero(x<p[j,0]+(q[j,0]-p[j,0])*(y-p[j,1])/(q[j,1]-p[j,1]))%2==0:
             raise ValueError('Separate islands of artwork remain after offset. Supply one connected sticker or join the islands.')
-    return ring[np.linalg.norm(ring-np.roll(ring,1,axis=0),axis=1)>1e-6]
+    def unique(points):
+        return points[np.linalg.norm(points-np.roll(points,1,axis=0),axis=1)>1e-6]
+    if interiors:
+        return tuple(unique(loop) for _,loop in loops)
+    return unique(ring)
 
 
 def _art_regions(mask):
@@ -1811,18 +1935,19 @@ def _support_field(band,sx,sy,pad,radius,links,diameter):
     return phi
 
 
-def _link_clearances(blue,red,links,target,im,width,height,*,painted=False):
+def _link_clearances(blue,red,links,target,im,width,height,*,edited=False):
     """Measure the clear corridor around each support centerline in mm.
-    This is a geometric test of the generated cut, independent of blade depth."""
+    A target of None measures edited joins without enforcing a minimum."""
     if not links: return []
     result=[]
-    # Refuse to cut a detached printed detail out of its parent piece.
-    visible=None if painted else np.asarray(im.getchannel('A'))>=128
+    # Only the automatic outline must surround every printed pixel. Manual
+    # cuts may enter the ink, but the endpoints must remain connected.
+    visible=None if edited else np.asarray(im.getchannel('A'))>=128
     for family in (blue,red):
         if family is None: continue
         paths=[_CheckRing(flatten_outline(nodes,.001)) for nodes in family]
         for j,ring in enumerate(paths):
-            if painted: break  # A deliberate notch or aperture may cross ink.
+            if edited: break
             # Test every edge pixel occupied by the artwork. Flooding with
             # a polygon mask also checks islands enclosed in optional holes.
             px=ring.p*[im.width/width,im.height/height]
@@ -1845,30 +1970,35 @@ def _link_clearances(blue,red,links,target,im,width,height,*,painted=False):
             if np.linalg.norm(a-b)<1e-6: continue
             spine=_CheckRing(np.array([a,(a+b)*.5,b]))
             width_mm=2*min(_check_distance(path,spine,math.inf) for path in paths)-.0021
-            if width_mm<target:
+            if target is not None and width_mm<target:
                 raise ValueError('A join is below the desired width. Increase the join width or art size.')
-            sizes.append(round(width_mm,3))
+            # A notch can cross the original spine while leaving material
+            # around it. Its straight-line clearance then bottoms out at zero.
+            sizes.append(round(max(0.,width_mm),3))
         result.append(sizes)
     return result
 
 
-def _finish_joins(blue,red,links,bridge,im,width,height,draw_blue=True,draw_red=True,*,painted=False):
-    """Keep only optional pockets that leave the requested join width.
+def _finish_joins(blue,red,links,bridge,im,width,height,draw_blue=True,draw_red=True,*,
+                  edited=False,detect_gaps=False):
+    """Enforce join width during generation and report it after editing.
 
     Ignore disabled contours when evaluating a manual edit. The virtual
     outer envelope is still used for sticker placement, never for cutting.
     Widths are returned in inner, outer order for the selected contours only.
     """
     if not links or not (draw_blue or draw_red): return blue,red,[]
-    if painted:
-        # User cuts are not stray pockets. Report an unsafe join instead
-        # of silently discarding the new cut, including on detached art.
+    if edited:
+        # Never discard a deliberately edited cutout to widen a join.
         widths=_link_clearances(blue if draw_blue else None,red if draw_red else None,
-                                links,bridge*25.4,im,width,height,painted=True)
+                                links,None,im,width,height,edited=True)
         return blue,red,widths
-    for family in (blue,red):
-        family[1:]=[hole for hole in family[1:]
-                    if np.ptp(flatten_outline(hole,.002),axis=0).max()<=6.35]
+    if not detect_gaps:
+        # Historically the only pockets were incidental narrow-return
+        # repairs. Detected cutouts may legitimately span a larger area.
+        for family in (blue,red):
+            family[1:]=[hole for hole in family[1:]
+                        if np.ptp(flatten_outline(hole,.002),axis=0).max()<=6.35]
     def measure():
         return _link_clearances(blue if draw_blue else None,red if draw_red else None,
                                 links,bridge*25.4,im,width,height)
@@ -1904,9 +2034,8 @@ def _scatter_distances(band,x,y,r,sx,sy):
 
 
 @preview_cache.inner_trace
-def _trace_inner(im,width,height,links=(),diameter=0.,r1=.030*25.4):
-    """Dilation by a disk in physical space. A single exterior consumes any
-    loops at inside corners. No strokes are drawn on the printable image."""
+def _trace_inner(im,width,height,links=(),diameter=0.,r1=.030*25.4,*,interiors=False):
+    """Dilation by a disk in physical space. Keep cutouts only on request."""
     from math import ceil
     if not 0<min(width,height)<=max(width,height)<=305:
         raise ValueError('Check physical sticker size in inches')
@@ -1936,9 +2065,15 @@ def _trace_inner(im,width,height,links=(),diameter=0.,r1=.030*25.4):
     band[alpha>=127.5]=0
     if links:
         field=_support_field(band,sx,sy,pad,r1,links,diameter)
-        return (_level_ring(field,0.)-pad+.5)*[sx,sy]
-    band*=-1
-    return (_level_ring(band,-r1**2)-pad+.5)*[sx,sy]
+        level=0.
+    else:
+        field=band
+        field*=-1
+        level=-r1**2
+    rings=_level_ring(field,level,interiors=interiors)
+    if interiors:
+        return tuple((r-pad+.5)*[sx,sy] for r in rings)
+    return (rings-pad+.5)*[sx,sy]
 
 
 def _parallel_outline(inner, tolerance, radius=.025*25.4):
@@ -2047,7 +2182,7 @@ def outline_is_simple(polyline):
     return not np.any(straddles(i,j) & straddles(j,i))
 
 
-def _fit_trace(points, tol):
+def _fit_trace(points, tol, smooth_gain=1.):
     """Measure turns at two distances so rounded tips do not become sharp nodes."""
     p = np.asarray(points, dtype=float)
     if p.ndim != 2 or p.shape[1] != 2 or not np.isfinite(p).all():
@@ -2065,6 +2200,9 @@ def _fit_trace(points, tol):
     # Suppress pixel stair steps but keep the extrema of concave corners.
     width = max(1, min(count//12, int(round(.16/step))))
     rounds = max(1, min(10, int((min(tol*1.3,.09)/step)**2*2)))
+    # Variance adds across passes of the 1:2:1 filter. Four passes give
+    # twice the smoothing radius at an unchanged physical sample spacing.
+    rounds = max(1, round(rounds*smooth_gain*smooth_gain))
     smooth = rust_contour.soften(raw, rounds) if rust_contour else NotImplemented
     if smooth is NotImplemented:
         smooth = raw.copy()
@@ -2209,12 +2347,12 @@ def _fit_closed(z, corners, width, tol):
     return np.asarray(result).tolist()
 
 
-def fit_outline(points, tolerance=.06):
+def fit_outline(points, tolerance=.06, *, smooth_gain=1.):
     """Fit a single closed loop, retrying more tightly if a narrow gap collapses."""
     if tolerance <= 0 or not np.isfinite(tolerance):
         raise ValueError("Expected a finite positive curve tolerance.")
     for tol in (tolerance,tolerance*.5,tolerance*.25):
-        z,corners,width = _fit_trace(points,tol)
+        z,corners,width = _fit_trace(points,tol,smooth_gain)
         nodes = _fit_closed(z,corners,width,tol)
         if len(nodes) >= 3 and outline_is_simple(flatten_outline(nodes,min(.003,tol*.07))):
             return nodes
@@ -2758,6 +2896,7 @@ def group_record(children,name,serial,*,line=None):
 
 # All distances below are in millimeters. The trim threshold affects a
 # single toolpath, never the gap between stickers or the outline offsets.
+SMOOTH_GAIN = 2.0  # shared by initial smoothing, redraw and brush fits
 SELF_GAP = .025*25.4  # legacy default
 POCKET_AREA = (.125*25.4)**2   # separate minimum for retained pockets
 _CHORD_ERR = .00045
@@ -2960,7 +3099,8 @@ def _seal_waist(nodes,contact):
     radius=self_gap_mm()*1.15
     base=np.minimum(poly.min(0),center-radius)
     extent=np.maximum(poly.max(0),center+radius)-base
-    pitch=max(.012,extent.max()/6000)
+    # Pillow expects a Python scalar radius even on large artwork.
+    pitch=max(.012,float(extent.max())/6000)
     size=np.ceil(extent/pitch).astype(int)+9
     canvas=Image.new('L',tuple(map(int,size)))
     draw=ImageDraw.Draw(canvas)
@@ -2979,20 +3119,30 @@ def _pocket_is_safe(nodes,main,others=()):
     return _safe_hole(nodes,main,others)
 
 
-def _safe_hole(nodes,main,others=()):
-    """Check deliberate cutouts without the area filter for stray pockets."""
+def _safe_hole(nodes,main,others=(),*,refs=None):
+    """Check a cutout. Share flattened neighbors only within one unchanged family."""
     poly=flatten_outline(nodes,.002)
     gap=self_gap_mm()
     if (abs(_area(poly))<.7*gap**2 or np.ptp(poly,axis=0).min()<gap-.002
             or not outline_is_simple(poly) or _cut_contact(nodes) is not None):
         return False
     hole=_CheckRing(poly)
+    if refs is None: refs={}
     for j,neighbor in enumerate([main]+list(others)):
-        ref=_CheckRing(flatten_outline(neighbor,.002))
+        key=id(neighbor)
+        if key not in refs:
+            refs[key]=_CheckRing(flatten_outline(neighbor,.002))
+        ref=refs[key]
         if (ref.contains(poly[0])!=(j==0) or hole.contains(ref.p[0]) or
                 _check_distance(ref,hole,gap+.006)<gap+.005):
             return False
     return True
+
+
+def _safe_holes(family):
+    refs={}
+    return all(_safe_hole(hole,family[0],family[1:i],refs=refs)
+               for i,hole in enumerate(family[1:],1))
 
 
 def _kept_pocket(nodes,contact,main):
@@ -3209,6 +3359,7 @@ def _read_sticker_groups(doc,secs,red_kiss=False,trims=None):
     outer=[]
     resources=None
     expected={}
+    copy_trims=_copy_trims(secs[2])
     for _ in range(u(doc,table+5)+1):
         stop=end(doc,pos)
         group=doc[pos:stop]
@@ -3244,6 +3395,10 @@ def _read_sticker_groups(doc,secs,red_kiss=False,trims=None):
         if expected.setdefault(image[0],colors)!=colors:
             raise ValueError('Sticker cut selections differ between copies of one design')
         distance=by_key[image[0]]
+        if copy_trims is not None:
+            if len(groups)>=len(copy_trims) or copy_trims[len(groups)]<distance:
+                raise ValueError('Invalid trim distance for resized sticker')
+            distance=copy_trims[len(groups)]
         saved=[[],[]]
         proximity=[]
         for color,k in zip(colors,kids[:-1]):
@@ -3293,6 +3448,8 @@ def _read_sticker_groups(doc,secs,red_kiss=False,trims=None):
                            outer_pockets=len(saved[0][1:]),inner_pockets=len(saved[1][1:]),
                            close_returns=proximity))
         flat.extend(kids)
+    if copy_trims is not None and len(groups)!=len(copy_trims):
+        raise ValueError('Trim settings do not match the saved copies')
     if pos!=end(doc,table): raise ValueError('Object table length mismatch')
     clearance={}
     guides=_sheet_guides(draw_dot='red_dot' in _sheet_fixtures(doc),paper=paper_of(doc))
@@ -3312,23 +3469,27 @@ def _sheet_fixtures(doc):
     return {role for uid,(role,*_) in FIXTURES.items() if doc.find(uid,table+9,stop)>=0}
 
 
-def _sheet_guides(draw_dot=True,paper='12x12'):
+def _sheet_guides(draw_dot=True,paper='12x12',dot_flip=None):
     """Packing always protects the stepped print area, even without an edge cut."""
     edge,dot=base_art(True,paper)
+    if draw_dot and dot_flip is not None:
+        rec=dot_record(paper,dot_flip)
+        at=end(rec,6)+65
+        dot=(read_geometry(rec[at:end(rec,at)],False),)
     return (flatten_outline(edge[0][0][1],.001),
             flatten_outline(dot[0][0][1],.001) if draw_dot else None)
 
 
-def _move_path(nodes, angle, x, y):
+def _move_path(nodes, angle, x, y, scale=1.):
     t=math.radians(angle)
-    c,s=math.cos(t),math.sin(t)
+    c,s=math.cos(t)*scale,math.sin(t)*scale
     a=np.asarray(nodes,dtype=float).reshape(-1,3,2) @ np.array([[c,s],[-s,c]])
     a[:,0,:]+=[x,y]
     return a.reshape(-1,6).astype(np.float32).tolist()
 
 
 def _sticker_preview(im,w,h,placements,paths,size=512,*,draw_perimeter=True,draw_dot=True,red_kiss=False,
-                     paper='12x12',registration='5a',artwork=None):
+                     paper='12x12',registration='5a',artwork=None,dot_flip=None):
     # Studio uses its own geometry on open. Render a separate anti-aliased
     # design thumbnail in section 2, leaving the embedded PNG untouched.
     import io
@@ -3341,7 +3502,7 @@ def _sticker_preview(im,w,h,placements,paths,size=512,*,draw_perimeter=True,draw
         coords=list(map(tuple,np.round(p*scale).astype(int).tolist()))
         if fill: pen.polygon(coords,fill=color)
         else: pen.line(coords+coords[:1],fill=color,width=2,joint='curve')
-    sheet,dot=_sheet_guides(draw_dot,paper)
+    sheet,dot=_sheet_guides(draw_dot,paper,dot_flip)
     inner_ink,outer_ink=_sticker_colors(red_kiss)
     if draw_perimeter: draw(sheet,inner_ink)
     if draw_dot: draw(dot,'#DF0B17',True)
@@ -3429,16 +3590,20 @@ def _export_sheet(designs,poses,sheet,dot,gap_mm,phase,*,blue_settings,red_setti
     # shell is used for collision checks only and never enters the project.
     virtual=[]
     check_virtual=any(not d.draw_outer for d in designs)
-    for i,(index,angle,x,y) in enumerate(poses,1):
+    for i,pose in enumerate(poses,1):
+        index,angle,x,y=pose[:4]
+        scale=pose[4] if len(pose)==5 else 1.
         im,width,height,inner,outer,draw_inner,draw_outer=designs[index]
+        width*=scale
+        height*=scale
         key=keys[index]
         artwork.append((im,width,height))
         per_ink[0]+=draw_inner
         per_ink[1]+=draw_outer
         name=f'Sticker {i:02d}'
         serial=3000000+4*i
-        if check_virtual: virtual.append(flatten_outline(_move_path(outer[0],angle,x,y),.002))
-        a,b=[[(True,_move_path(nodes,angle,x,y)) for nodes in rings]
+        if check_virtual: virtual.append(flatten_outline(_move_path(outer[0],angle,x,y,scale),.002))
+        a,b=[[(True,_move_path(nodes,angle,x,y,scale)) for nodes in rings]
              for rings in (inner if draw_inner else (),outer if draw_outer else ())]
         objs=[]
         if b: objs.append((b,None,outer_ink,name+' outer '+outer_label,'all'))
@@ -3449,9 +3614,10 @@ def _export_sheet(designs,poses,sheet,dot,gap_mm,phase,*,blue_settings,red_setti
         items.extend(objs+[(None,None,None,name+' PNG','ignore')])
         records.append(group_record(kids,name,serial))
         paths.append(tuple([flatten_outline(pts,.002) for _,pts in obj] for obj in (a,b)))
-    preview=_sticker_preview(im,width,height,[v[1:] for v in poses],paths,
+    preview=_sticker_preview(im,width,height,[v[1:4] for v in poses],paths,
                              artwork=artwork,draw_perimeter=draw_perimeter,
                              draw_dot=draw_dot,red_kiss=red_kiss,paper=paper,registration=registration)
+    preview,trims=_scaled_trims(preview,poses,trims)
     blob=_assemble(items,preview,DUAL,records=records,resource=resource,
                    blue_settings=blue_settings,red_settings=red_settings,
                    draw_perimeter=draw_perimeter,draw_dot=draw_dot,red_kiss=red_kiss,
@@ -3481,19 +3647,21 @@ def _export_sheet(designs,poses,sheet,dot,gap_mm,phase,*,blue_settings,red_setti
 
 
 @_trim_sheet
-def sticker_sheet(source, size=66.01364/25.4, *, border='auto', threshold=245, trim=25,
+def sticker_sheet(source, size=66.01364/25.4, *, border='auto', threshold=245, aggression=50, trim=25,
                   gap=.050, tolerance=.045, bridge=.18, inner_thou=30, outer_thou=25,
                   overall_in=None, progress=None, blue_settings=BLUE_DEFAULT,
                   red_settings=RED_DEFAULT, draw_blue=True, draw_red=True,
-                  smoothness=50, edits=None, draw_perimeter=True, draw_dot=True,
+                  smoothness=None, edits=None, draw_perimeter=True, draw_dot=True,
                   red_kiss=True, paper='12x12', registration='5a', scene=False):
-    """Make a native project from one PNG or WebP. Return (studio3 bytes, report).
+    """Make a native project from one PNG, JPEG or WebP. Return (studio3 bytes, report).
 
     paper selects 'letter' (8.5 x 11) or '12x12'. registration selects
     'classic' (square and two L marks), '5a' (four L marks) or 'none'.
     size preserves the legacy longest artwork dimension. overall_in overrides
     it with the longest dimension of the finished outer cut. Both use inches.
     trim controls close returns in thousandths of an inch (0 disables trimming).
+    aggression sets detection sensitivity from 0 to 100. The four Edge Detection
+    modes default to smoothness 100. Legacy white-border jobs default to 50.
     Set inner_thou from art to inner and outer_thou from inner to outer, each in
     thousandths of an inch. progress optionally accepts phase names as text.
     blue_settings and red_settings are (force, speed, passes) for Tool 1.
@@ -3541,20 +3709,24 @@ def sticker_sheet(source, size=66.01364/25.4, *, border='auto', threshold=245, t
         art_mm=overall_mm-2*(inner_mm+outer_mm)
         if art_mm<=1.e-8:
             raise ValueError('Sticker size must exceed twice the combined outline spacing')
-    with Image.open(source) as image:
-        if image.format not in ('PNG','WEBP') or getattr(image,'is_animated',False):
-            raise ValueError('Use a single-frame PNG or WebP')
-        im,removed=clean_sticker(image,border,threshold)
+    im,removed=read_sticker(source,border,threshold,aggression=aggression)
+    if smoothness is None:
+        smoothness=default_smoothness(border)
+    detect_gaps=border in EDGE_MODES[1:]
     phase('Fitting cut paths')
+    import paint
+    history = edits or []
+    edits = paint.cut_edits(history)
     args=(im,art_mm,overall_mm,inner_mm,outer_mm,tolerance,bridge)
-    if smoothness!=50 or edits:
+    if smoothness!=50 or edits or detect_gaps:
         import refine
         width,height,inner,outer,links,corrected=refine.fit(
-            *args,smoothness=smoothness,edits=edits,draw_blue=draw_inner,draw_red=draw_outer)
+            *args,smoothness=smoothness,edits=edits,draw_blue=draw_inner,draw_red=draw_outer,
+            detect_gaps=detect_gaps)
     else:
         width,height,inner,outer,links,corrected=_fitted_sticker(*args)
     inner,outer,widths=_finish_joins(inner,outer,links,bridge,im,width,height,draw_inner,draw_outer,
-                                    painted=any(op.get('paint') for op in edits or ()))
+                                      edited=bool(edits),detect_gaps=detect_gaps)
     phase('Arranging stickers')
     sheet,dot=_sheet_guides(draw_dot,paper)
     # Reserve room for the curve-to-chord deviation and Studio float storage.
@@ -3562,7 +3734,7 @@ def sticker_sheet(source, size=66.01364/25.4, *, border='auto', threshold=245, t
     poses=nest(edge,sheet,25.4*gap+.008,keepout=dot)
     poses=_interlocked_rows(edge,sheet,25.4*gap+.008,dot,poses)
     if not poses: raise ValueError('No copy fits with the requested size and clearance')
-    design=_Design(im,width,height,inner,outer,draw_inner,draw_outer)
+    design=_Design(paint.erased(im,history),width,height,inner,outer,draw_inner,draw_outer)
     placements=[[0,float(a),float(x),float(y)] for a,x,y in poses]
     blob,info,minimum=_export_sheet([design],placements,sheet,dot,25.4*gap,phase,
             blue_settings=blue_settings,red_settings=red_settings,
@@ -3699,13 +3871,13 @@ def make_from_drop(sources):
     if not sources:
         try:
             from tkinter import filedialog
-            sources=filedialog.askopenfilenames(title='Choose sticker artwork',filetypes=[('PNG and WebP','*.png *.webp')])
+            sources=filedialog.askopenfilenames(title='Choose sticker artwork',filetypes=[('Sticker images','*.png *.webp *.jpg *.jpeg')])
         except Exception as exc:
-            raise SystemExit('Drop a PNG or WebP onto Make-Stickers.cmd or use the command line. '+str(exc))
+            raise SystemExit('Choose a PNG, JPG or WebP image. '+str(exc))
     failed=False
     for source in map(Path,sources):
         try:
-            if source.suffix.lower() not in ('.png','.webp'): raise ValueError('Expected PNG or WebP')
+            if source.suffix.lower() not in IMAGE_SUFFIXES: raise ValueError('Expected PNG, JPG or WebP')
             print('Preparing',source.name,flush=True)
             blob,report=sticker_sheet(source)
             output,preview=_next_sheet(source)
@@ -3724,7 +3896,7 @@ def main():
     if sys.argv[1:2]==['--drop']:
         return make_from_drop(sys.argv[2:])
     parser=argparse.ArgumentParser(description='Write sticker sheets with registration marks, a cut outline and an ignored red dot. Output files must be new.')
-    parser.add_argument('source',type=Path,help='PNG or WebP sticker, JSON layout or .studio3 to inspect')
+    parser.add_argument('source',type=Path,help='PNG, JPG or WebP sticker, JSON layout or .studio3 to inspect')
     parser.add_argument('output',nargs='?',type=Path,help='New .studio3 project')
     parser.add_argument('--preview',type=Path,help='Optional new .png file with embedded preview')
     parser.add_argument('--preset',choices=(DUAL,*PRESETS),help='JSON path setting. The sheet perimeter always uses 16-8-1.')
@@ -3746,7 +3918,9 @@ def main():
                           help=f'{desc} in inches (0.005 to 0.250, default {default/1000:.3f})')
         opts.add_argument('--'+role+'-thou',type=float,help=argparse.SUPPRESS)
     parser.add_argument('--gap',type=float,default=.050,help='Minimum gap in inches, at least .050')
-    parser.add_argument('--border',choices=('auto','remove','keep'),default='auto')
+    parser.add_argument('--border',choices=EDGE_MODES+('auto','remove','keep'),default='none')
+    parser.add_argument('--aggression',type=int,default=50,help='Edge detection aggression, 0 to 100')
+    parser.add_argument('--smoothness',type=int,help='Contour smoothness, 0 to 100')
     parser.add_argument('--white',type=int,default=245,help='Near-white threshold, 0 to 255')
     parser.add_argument('--tolerance',type=float,default=.045,help='Curve fitting tolerance in mm')
     parser.add_argument('--bridge',type=float,default=.18,help='Target join width in inches for detached areas, default .18')
@@ -3754,8 +3928,8 @@ def main():
     try:
         if (args.paper or args.registration) and args.source.suffix.lower()=='.studio3':
             raise ValueError('Inspection reads paper and registration from the project')
-        if args.red_kiss is not None and args.source.suffix.lower() not in ('.png','.webp'):
-            raise ValueError('Cut color options apply to PNG or WebP sheets only')
+        if args.red_kiss is not None and args.source.suffix.lower() not in IMAGE_SUFFIXES:
+            raise ValueError('Cut color options apply to PNG, JPG or WebP sheets only')
         if args.preview and (args.preview.suffix.lower()!='.png' or args.preview.exists()):
             raise ValueError('Preview must be a new .png')
         if args.source.suffix.lower()=='.studio3':
@@ -3765,9 +3939,10 @@ def main():
             print(json.dumps(inspect_file(blob),indent=2))
         else:
             if not args.output or args.output.suffix.lower()!='.studio3': raise ValueError('Specify a new .studio3 destination')
-            if args.source.suffix.lower() in ('.png','.webp'):
-                if args.preset: raise ValueError('PNG sheets already use both presets')
+            if args.source.suffix.lower() in IMAGE_SUFFIXES:
+                if args.preset: raise ValueError('Image sheets already use both presets')
                 blob,report=sticker_sheet(args.source,args.size,border=args.border,threshold=args.white,
+                                          aggression=args.aggression,smoothness=args.smoothness,
                                           gap=args.gap,tolerance=args.tolerance,bridge=args.bridge,
                                           paper=args.paper or '12x12',registration=args.registration or '5a',
                                           overall_in=args.overall,inner_thou=args.inner_thou,

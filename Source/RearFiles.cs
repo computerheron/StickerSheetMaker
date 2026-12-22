@@ -51,7 +51,8 @@ namespace StickerSheet {
                 Invoke("rear_export.py",stem+".json",new {
                     path=path,front=front,overwrite=overwrite,art=p.HasArt?stem+".png":null,
                     pair_id=front==null?null:scene.Info.pair_id,
-                    paper=scene.Job.paper,dot=p.Dot,registration=strokes.Length>0?scene.Job.registration:"none",
+                    paper=scene.Job.paper,dot=p.Dot,dot_flip=p.FlipY?"y":"x",
+                    registration=strokes.Length>0?scene.Job.registration:"none",
                     copies=scene.Count,blue=new[]{p.Force,p.Speed,p.Passes},lines=strokes
                 },token);
             } finally {Cleanup(stem);}

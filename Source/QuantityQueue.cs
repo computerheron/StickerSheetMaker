@@ -18,6 +18,7 @@ namespace StickerSheet {
         bool counting;
         int CurrentCount(int index) {
             if(designs!=null)return designs[index].count;
+            if(!AutomaticSheet && InputText.Length>0)return 1;
             return current!=null && current.sheet!=null?current.info.copies:0;
         }
         int DisplayCount() {
@@ -58,6 +59,8 @@ namespace StickerSheet {
             if(!counting)DrainCopies();
         }
         async Task<Result> LiveSheet(Job job,CancellationToken token) {
+            // Keep the geometry needed by Sheet and Back with this preview.
+            job.shapes=true;
             var key=job.Key();
             IProgress<string> report=new Progress<string>(delegate(string phase) {
                 if(cancelSource==null || cancelSource.Token!=token || token.IsCancellationRequested)return;
@@ -68,19 +71,27 @@ namespace StickerSheet {
             AcceptQuantities(result);
             return result;
         }
-        static void AcceptQuantities(Result result) {
-            var job=result.design;
-            var counts=result.info.counts;
+        // Validate a trial in one pass over the rows, even for very large mixes.
+        static int[] PlacementCounts(Result result) {
             var rows=result.info.placements;
-            if(counts==null || rows==null || rows.Length!=result.info.copies ||
-               counts.Length!=job.stickers.Length || rows.Length>4096 || result.sheet==null)
+            if(rows==null || rows.Length!=result.info.copies || rows.Length>4096)
                 throw new InvalidDataException("Incomplete sheet preview.");
-            var actual=new int[counts.Length];
+            var actual=new int[result.design.stickers.Length];
             foreach(var row in rows) {
-                if(row==null || row.Length!=4 || row[0]<0 || row[0]>=counts.Length || row[0]!=(int)row[0])
+                if(row==null || (row.Length!=4 && row.Length!=5) ||
+                    (row.Length==5 && !(row[4]>=.01 && row[4]<=100)) ||
+                    row[0]<0 || row[0]>=actual.Length || row[0]!=(int)row[0])
                     throw new InvalidDataException("Invalid sticker placement.");
                 actual[(int)row[0]]++;
             }
+            return actual;
+        }
+        static void AcceptQuantities(Result result) {
+            var job=result.design;
+            var counts=result.info.counts;
+            if(counts==null || counts.Length!=job.stickers.Length || result.sheet==null)
+                throw new InvalidDataException("Incomplete sheet preview.");
+            var actual=PlacementCounts(result);
             for(int i=0;i<counts.Length;i++) {
                 int requested=job.stickers[i].count;
                 int minimum=job.balance ? (job.stickers[i].beforeFill??requested) : requested;
@@ -112,7 +123,7 @@ namespace StickerSheet {
                 token.ThrowIfCancellationRequested();
                 var list=Snapshot();
                 var prior=poses;
-                if(designs==null) {
+                if(AutomaticSheet) {
                     var auto=sheetResult!=null && sheetResult.key==RespectPlacement(list[0].Copy()).Key() ? sheetResult :
                         await Trial(list[0],true,token);
                     list[0].count=auto.info.copies;
@@ -148,8 +159,8 @@ namespace StickerSheet {
                         designs=trial.ToArray();
                         list=trial;prior=poses;
                         sheetResult=current=result;
-                        surface.ShowImage(result.sheet);
                         surface.Single=false;
+                        surface.ShowImage(result.sheet);
                         refresh=false;
                     }
                     DrawCount();

@@ -22,8 +22,8 @@ namespace StickerSheet {
                 for(int i=0;i<source.Length;i++)source[i]=new PointF(xy[2*i],xy[2*i+1]);
             }
         }
-        readonly Bitmap art;
-        readonly float aw,ah;
+        Bitmap art;
+        float aw,ah;
         double inches;
         public double StickerWidthInches {get;private set;}
         int outerThou,trimThou;
@@ -31,8 +31,6 @@ namespace StickerSheet {
         readonly LiveOffset follower=new LiveOffset();
         PointF[][] followingOuter;
         Ring[] guarded;
-        readonly double join;
-        double[][] links;
         DragGuard guard;
         string limiting;
         bool spread;
@@ -63,17 +61,33 @@ namespace StickerSheet {
             DoubleBuffered=true;ResizeRedraw=true;TabStop=true;
             BackColor=Color.FromArgb(219,227,237);Cursor=Cursors.Cross;
             AccessibleName="Drag to adjust sticker cut lines";
-            art=Result.GetImage(scene.detail);
-            var dims=scene.info.art_mm;
-            double span=dims.Max();
-            aw=(float)(dims[0]/span);ah=(float)(dims[1]/span);join=(double)job.join;
+            ReplaceArtwork(scene,null);
             LoadLines(job,scene.info);Fit();
         }
+        internal void ReplaceArtwork(Result scene,int[] oldCrop) {
+            var next=Result.GetImage(scene.detail);
+            CancelErase();
+            if(erased!=null){erased.Dispose();erased=null;}
+            artworkHistory=new PaintStroke[0];
+            if(art!=null)art.Dispose();
+            art=next;
+            var dims=scene.info.art_mm;
+            double span=dims.Max();
+            aw=(float)(dims[0]/span);ah=(float)(dims[1]/span);
+            var crop=scene.info.crop_px;
+            if(oldCrop!=null && crop!=null) {
+                float before=Math.Max(oldCrop[2],oldCrop[3]),after=Math.Max(crop[2],crop[3]);
+                center=new PointF((center.X*before+oldCrop[0]-crop[0])/after,
+                                  (center.Y*before+oldCrop[1]-crop[1])/after);
+            }
+        }
+        internal void ReframeArtwork(){ScaleView(ZoomPercent==100);}
         public void LoadLines(Job job,Report geometry) {
             // Use the horizontal extent of the finished sticker before
             // page rotation. On portrait images this is the shorter side.
             StickerWidthInches=geometry.outer_size_in[0];
-            hasCutPaint=job.edits.Any(m=>m.paint!=null);
+            hasCutPaint=job.edits.Any(m=>!ArtworkEdit(m));
+            RestoreArtwork(job.edits);
             outerThou=job.outer;trimThou=job.trim;
             offsetFraction=outerThou/((double)job.size*1000-2*outerThou);
             followingOuter=null;
@@ -82,7 +96,6 @@ namespace StickerSheet {
             int start=job.edits.Length;
             var paths=geometry.contours;
             var mm=geometry.art_mm;
-            links=geometry.links;
             ReplayError=null;
             if(geometry.refits!=null) {
                 start=0;
@@ -91,7 +104,7 @@ namespace StickerSheet {
                         ReplayError="Click Redraw to repair the previous adjustments.";
                         continue;
                     }
-                    paths=snapshot.contours;mm=snapshot.art_mm;links=snapshot.links;
+                    paths=snapshot.contours;mm=snapshot.art_mm;
                     start=snapshot.index+1;
                 }
             }
@@ -105,7 +118,7 @@ namespace StickerSheet {
             Invalidate();
         }
         protected override void Dispose(bool disposing) {
-            if(disposing)art.Dispose();
+            if(disposing){CancelErase();if(erased!=null)erased.Dispose();art.Dispose();}
             base.Dispose(disposing);
         }
         void Notify() {Invalidate();if(StateChanged!=null)StateChanged();}
@@ -124,7 +137,7 @@ namespace StickerSheet {
             drag.r=r;drag.dx=dx;drag.dy=dy;
             double allowed=Proposed(drag);
             limiting=guard.Reason;
-            if(allowed<.995 && limiting!="artwork" && limiting!="join width" && r<.32) {
+            if(allowed<.995 && r<.32) {
                 // Try including adjacent segments first. A wider brush can
                 // keep more of the desired motion without a narrow return.
                 double broad=Math.Min(.42,r*1.65);
@@ -232,7 +245,7 @@ namespace StickerSheet {
                 // constrain the moving red curves against their neighbors.
                 guarded=rings.Where(k=>!follow || k.line==Role.Inner).ToArray();
                 guard=new DragGuard(guarded.Select(k=>k.points).ToArray(),
-                    guarded.Select(k=>k.line).ToArray(),inches,art,aw,ah,join,links,outerThou,trimThou);
+                    guarded.Select(k=>k.line).ToArray(),inches,outerThou,trimThou);
                 drag=new MoveEdit{line=target,follow=follow,x=a.X,y=a.Y,r=Radius/(1000*inches)};
                 Capture=true;Notify();
             }
@@ -290,7 +303,7 @@ namespace StickerSheet {
                 } else foreach(var ring in rings)if(ring.line==line)stock.AddPolygon(ring.Display);
                 if(stock.PointCount>0)g.FillPath(Brushes.White,stock);
             }
-            g.DrawImage(art,new RectangleF(0,0,aw,ah));
+            g.DrawImage(VisibleArt,new RectangleF(0,0,aw,ah));
             // A painted notch or hole may pass through art of either cut
             // color. Keep both lines legible over the print in the editor.
             if(hasCutPaint)using(var halo=new Pen(Color.FromArgb(215,Color.White),4.2f/u)) {

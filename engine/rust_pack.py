@@ -38,6 +38,10 @@ def _load():
         dll.ssm_arrange.argtypes = [Ptr, Size, Double, Size, ct.POINTER(Turn), Size,
                                     ct.POINTER(Block), Size, Ptr, Size, ct.POINTER(Trial), Size]
         dll.ssm_arrange.restype = ct.c_int
+        if hasattr(dll, 'ssm_pack_profile'):
+            dll.ssm_pack_profile.argtypes = [Ptr, Size, Ptr, Size, Double, Ptr,
+                                             Size, Size, Size, Ptr]
+            dll.ssm_pack_profile.restype = ct.c_int
         return dll
     except (OSError, AttributeError):
         return None
@@ -74,6 +78,21 @@ def offsets(wall, shape, maximum):
         return out
 
 
+def profile(board, points, m, rows):
+    """Generate compact strip data. Older ABI 1 libraries use the NumPy path."""
+    if (not enabled or lib is None or not hasattr(lib, 'ssm_pack_profile') or
+            points.ndim != 2 or points.shape[1] != 2 or
+            board.right.shape != (board.n,) or board.clearance.shape != (board.pad+1,)):
+        return None
+    points = np.require(points, np.float64, ['A', 'C'])
+    span = m+2*board.pad
+    data = np.empty(m+2*span+rows)
+    if lib.ssm_pack_profile(points.ctypes.data, len(points), board.right.ctypes.data,
+                            board.n, board.h, board.clearance.ctypes.data,
+                            board.pad, m, rows, data.ctypes.data):
+        return (data[:m], data[m:m+span], data[m+span:m+2*span], data[m+2*span:])
+
+
 def arrange(board, sky, fixed, jobs):
     """Run sweeps sharing one set of rotated contours. None requests fallback."""
     if not enabled or lib is None or not jobs or len(jobs)>32 or len(fixed)>4097:
@@ -82,6 +101,8 @@ def arrange(board, sky, fixed, jobs):
     # of unique designs. The reference uses a bounded on-demand shape cache.
     if any(not 0 < len(order) <= 4096 for order, *_ in jobs):
         return None
+    # The original version of the ABI accepted at most 4096 turns per call.
+    capacity = board.capacity if hasattr(lib, 'ssm_pack_profile') else min(4096, board.capacity)
     buffers, blocks, shapes, turns, trials, outputs = [], [], [], [], [], []
     lookup, ranges, indices = {}, {}, []
 
@@ -106,7 +127,7 @@ def arrange(board, sky, fixed, jobs):
                 begin = len(indices)
                 for angle in (angles+board.aligned[i] if len(angles)>4 else angles):
                     if (i, angle) not in lookup:
-                        if len(lookup) >= 2048:
+                        if len(lookup) >= capacity:
                             return None
                         shape = board.shape(i, angle)
                         if shape is None:
@@ -118,8 +139,19 @@ def arrange(board, sky, fixed, jobs):
                             return None
                         lookup[i, angle] = len(shapes)
                         shapes.append(shape)
-                        turns.append(Turn(address(a), address(b), address(raw), address(limit),
-                                          len(a), len(limit), w, h, angle))
+                        # A balanced fill can revisit the same rotations for
+                        # every candidate count. Keep their ABI descriptors
+                        # alongside the arrays and pin each shape in this
+                        # call's list even if the cache fills mid-search.
+                        turn = board.turns.get((i, angle))
+                        if turn is None:
+                            turn = Turn(address(a), address(b), address(raw), address(limit),
+                                        len(a), len(limit), w, h, angle)
+                            # np.require can return aligned copies. The raw
+                            # pointers remain valid only while these live.
+                            turn.owners = buffers[-4:]
+                            board.turns[i, angle] = turn
+                        turns.append(turn)
                     index = lookup[i, angle]
                     if index is not None:
                         indices.append(index)

@@ -14,6 +14,7 @@ namespace StickerSheet {
         EditSide side;
         LayoutEditor layoutEditor;
         Func<LayoutEditor> createLayout;
+        Func<bool> isLayoutCurrent;
         Action<Result> saveSticker;
         internal bool ReturningToSticker {get;private set;}
         bool onSheet {get{return side!=EditSide.Sticker;}}
@@ -92,9 +93,8 @@ namespace StickerSheet {
             }
             await SwitchSide(target,answer);
         }
-        // The two full-sheet views share one selection and draft. Moving to
-        // the outline editor ends that draft because a new contour can change
-        // the footprint and number of copies of a design.
+        // Keep a clean layout, its selection and its zoom while inspecting a
+        // sticker. A committed outline can change every copy's footprint.
         internal async Task SwitchSide(EditSide target,DialogResult answer) {
             if(target==side || answer==DialogResult.Cancel || Checking || leaving || IsDisposed ||
                 view.Capture || createLayout==null)return;
@@ -119,13 +119,15 @@ namespace StickerSheet {
         }
         async Task OpenSide(EditSide target,DialogResult answer) {
             if(target==EditSide.Sticker) {
-                if(answer==DialogResult.Yes && layoutEditor.Dirty) {
+                bool changed=layoutEditor.Dirty;
+                if(answer==DialogResult.Yes && changed) {
                     ReturningToSticker=true;
                     try {await layoutEditor.ApplyLayout();}
                     finally {ReturningToSticker=false;}
                 }
                 if(IsDisposed || leaving)return;
-                SelectPage(target);ReleaseLayout();
+                SelectPage(target);
+                if(changed)ReleaseLayout();
                 if(view.ZoomPercent==100)view.Fit();
                 return;
             }
@@ -137,16 +139,23 @@ namespace StickerSheet {
                     var validated=await CheckPreview(check);
                     if(IsDisposed)return;
                     // Load the actual editor contours before committing staged
-                    // spacing or brush edits. The preview raster alone cannot
+                    // spacing changes. The preview raster alone cannot
                     // restore the outlines when returning to Sticker.
                     frame=pending?await Task.Run(()=>Engine.Run(check,check.Key(true),
                         System.Threading.CancellationToken.None,delegate{},true,"editor")):current;
                     if(IsDisposed)return;
                     saveSticker(validated);
+                    // A local erasure reuses the existing contours. Remember
+                    // the now-validated key for the next sticker edit.
+                    if(frame.key==null)frame.key=validated.key;
+                    ReleaseLayout();
                 }
-                previous.Clear();following.Clear();view.ClearStrokes();
+                previous.Clear();following.Clear();
                 original=frame;ShowFrame(frame,true);
             }
+            // A picker switch can also have saved another design, or its
+            // source file may have been replaced while this view was hidden.
+            if(!onSheet && layoutEditor!=null && isLayoutCurrent!=null && !isLayoutCurrent())ReleaseLayout();
             if(layoutEditor==null) {
                 layoutEditor=createLayout();layoutEditor.Visible=false;layoutEditor.Dock=DockStyle.Fill;
                 Controls.Add(layoutEditor);layoutEditor.BringToFront();
@@ -205,8 +214,8 @@ namespace StickerSheet {
         }
         internal async Task<DialogResult> Present(Form owner,Control pane,EditSide initial,
             Func<LayoutEditor> makeLayout,Action<Result> commit,Func<Form,DialogResult> presentPopup=null,
-            Func<Size,Size> measureHost=null) {
-            createLayout=makeLayout;saveSticker=commit;
+            Func<Size,Size> measureHost=null,Func<bool> layoutCurrent=null) {
+            createLayout=makeLayout;saveSticker=commit;isLayoutCurrent=layoutCurrent;
             PerformAutoScale();
             Size desired=ClientSize;
             var minimum=new Size(desired.Width,Math.Min(desired.Height,

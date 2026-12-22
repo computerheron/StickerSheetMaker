@@ -36,18 +36,19 @@ def _bounded(key_for, clone):
     return decorate
 
 
-def _trace_key(im, width, height, links=(), diameter=0., r1=.030*25.4):
+def _trace_key(im, width, height, links=(), diameter=0., r1=.030*25.4, *, interiors=False):
     # Join diameter is ignored by the tracer on continuous artwork.
     support = None
     if links:
         points = np.asarray(links)
         support = diameter, points.dtype.str, points.shape, points.tobytes()
-    return _alpha(im), width, height, support, r1
+    return _alpha(im), width, height, support, r1, interiors
 
 
 def _anchor_key(im, width, height, diameter):
     return _alpha(im), width, height, diameter
 
 
-inner_trace = _bounded(_trace_key, lambda path: path.copy())
+inner_trace = _bounded(_trace_key, lambda path: tuple(r.copy() for r in path)
+                       if isinstance(path, tuple) else path.copy())
 anchors = _bounded(_anchor_key, lambda links: [(a.copy(), b.copy()) for a, b in links])

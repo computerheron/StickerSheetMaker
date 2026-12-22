@@ -9,7 +9,7 @@ using System.Threading;
 
 namespace StickerSheet {
     // Logo bytes are immutable and shared by all copies / undo states.
-    internal sealed class BackLogo {
+    internal sealed partial class BackLogo {
         internal readonly string Name, Id;
         internal readonly byte[] Bytes;
         internal readonly double Aspect;
@@ -38,6 +38,12 @@ namespace StickerSheet {
         internal decimal LogoScale=1m; // Multiplier on the clearance-fitted logo or tile.
         internal double LogoRotation,TileAngle,Rotation; // Clockwise angles relative to the sticker.
         internal PointF LogoOffset, CutOffset;
+        internal void Place(BackLogo artwork) {
+            Logo=artwork;
+            LogoOffset=PointF.Empty;
+            LogoScale=1m;
+            LogoRotation=0;
+        }
         internal BackCopy Copy(){return (BackCopy)MemberwiseClone();}
     }
 
@@ -188,7 +194,30 @@ namespace StickerSheet {
             Plan.Copies=keep.Select(i=>Plan.Copies[i]).ToArray();
             InvalidateGuides();
         }
-        internal bool Removed {get{return Count!=Info.copies;}}
+        internal double[] FindRoom(int donor,CancellationToken token) {
+            var job=Job.Copy();
+            job.previous=Poses;job.fill_index=donor;
+            var outlines=Info.shapes.Select(s=>s.outer).ToArray();
+            var result=Engine.Run(job,job.Key(),token,delegate{},false,"duplicate",outlines);
+            var rows=result.info.placements;
+            if(rows==null || rows.Length!=1 || (rows[0].Length!=4 && rows[0].Length!=5) ||
+                rows[0][0]!=Design(donor) || RowScale(rows[0])!=Scale(donor))
+                throw new IOException("The new sticker placement was invalid.");
+            return rows[0];
+        }
+        internal void AddCopy(int donor,double[] row) {
+            var style=Plan.Copies[donor].Copy();
+            style.OmitCut=false;
+            Poses=Poses.Concat(new[]{row}).ToArray();
+            Initial=Initial.Concat(new[]{(double[])row.Clone()}).ToArray();
+            Sources=Sources.Concat(new[]{Sources[donor]}).ToArray();
+            style.Anchor=Center(Count-1);
+            Plan.Copies=Plan.Copies.Concat(new[]{style}).ToArray();
+            InvalidateGuides();
+        }
+        // Initial is replaced on every copy-list edit. Removing one design and
+        // adding another may leave the total count unchanged.
+        internal bool Removed {get{return Initial!=Info.placements;}}
         internal Job ManualJob(Job source) {
             if(Count==0)throw new IOException("Add at least one sticker before exporting.");
             var rows=CloneRows(Poses);
@@ -234,11 +263,24 @@ namespace StickerSheet {
             return RectangleF.FromLTRB(l,t,r,b);
         }
         internal int Design(int i){return (int)Poses[i][0];}
+        static double RowScale(double[] row){return row.Length>4?row[4]:1;}
+        internal double Scale(int i){return RowScale(Poses[i]);}
+        internal void Resize(int i,double[] startingRow,PointF fixedCornerInches,double factor) {
+            if(!(factor>0) || Double.IsInfinity(factor))return;
+            double x=fixedCornerInches.X*Mm,y=fixedCornerInches.Y*Mm;
+            double size=Math.Min(100,Math.Max(.01,RowScale(startingRow)*factor));
+            factor=size/RowScale(startingRow);
+            if(factor==1)Poses[i]=(double[])startingRow.Clone();
+            else Poses[i]=new[]{startingRow[0],startingRow[1],x+(startingRow[2]-x)*factor,
+                y+(startingRow[3]-y)*factor,size};
+            InvalidateGuides();
+        }
         internal SheetShape Shape(int i){return Info.shapes[Design(i)];}
         internal PointF Origin(int i){return Pt(Poses[i][2]/Mm,Poses[i][3]/Mm);}
-        internal PointF Map(int i,PointF local){return Add(Origin(i),Rotate(local,Poses[i][1]));}
+        internal PointF Map(int i,PointF local){return Add(Origin(i),Rotate(Pt(local.X*Scale(i),local.Y*Scale(i)),Poses[i][1]));}
         internal static PointF PlacementCenter(double[] row,double width,double height) {
-            return Add(Pt(row[2]/Mm,row[3]/Mm),Rotate(Pt(width/(2*Mm),height/(2*Mm)),row[1]));
+            double half=RowScale(row)/(2*Mm);
+            return Add(Pt(row[2]/Mm,row[3]/Mm),Rotate(Pt(width*half,height*half),row[1]));
         }
         internal PointF Center(int i){return PlacementCenter(Poses[i],Shape(i).width,Shape(i).height);}
         internal PointF Mirror(PointF p){return Plan.FlipY?Pt(p.X,H-p.Y):Pt(W-p.X,p.Y);}
@@ -251,7 +293,7 @@ namespace StickerSheet {
         internal PointF[] Project(int i,double[] ring,bool back) {
             var a=new PointF[ring.Length/2];
             double[] p=Poses[i];
-            double t=p[1]*Math.PI/180,c=Math.Cos(t),s=Math.Sin(t);
+            double t=p[1]*Math.PI/180,c=Math.Cos(t)*Scale(i),s=Math.Sin(t)*Scale(i);
             for(int k=0;k<a.Length;k++) {
                 double x=ring[2*k],y=ring[2*k+1];
                 var u=Pt((p[2]+c*x-s*y)/Mm,(p[3]+s*x+c*y)/Mm);
@@ -273,17 +315,21 @@ namespace StickerSheet {
             if(cut)b.CutOffset=Add(b.CutOffset,change);
             else b.LogoOffset=Add(b.LogoOffset,change);
         }
+        internal PointF[] RearDot {get {return Array.ConvertAll(Dot,Mirror);}}
         bool? overDot;
+        bool dotFlip;
         internal void InvalidateGuides(){overDot=null;}
         internal bool DotOnSticker {
             get {
                 if(!Plan.Dot)return false;
-                if(!overDot.HasValue) {
-                    var dot=Bounds(Dot);
+                if(!overDot.HasValue || Plan.FlipY!=dotFlip) {
+                    dotFlip=Plan.FlipY;
+                    var points=RearDot;
+                    var dot=Bounds(points);
                     overDot=false;
                     for(int i=0;i<Count;i++) {
                         var path=Outline(i,true);
-                        if(Bounds(path).IntersectsWith(dot) && !RearNative.Spaced(path,Dot,.00001)){overDot=true;break;}
+                        if(Bounds(path).IntersectsWith(dot) && !RearNative.Spaced(path,points,.00001)){overDot=true;break;}
                     }
                 }
                 return overDot.Value;
@@ -346,23 +392,25 @@ namespace StickerSheet {
         // 100% is the fit at the sticker's natural orientation. Keep the local
         // pivot and size independent of the three editable angles and offsets.
         // Preview, picking and export all transform this same rectangle.
+        PointF[] RearContour(int i) {
+            var outline=localRear[Design(i)];
+            double scale=Scale(i);
+            return scale==1?outline:Array.ConvertAll(outline,p=>Pt(p.X*scale,p.Y*scale));
+        }
         RectangleF BaseFit(int i) {
             var b=Plan.Copies[i];if(b.Logo==null)return RectangleF.Empty;
-            string key=Design(i)+"/"+b.Logo.Id+"/"+b.Clearance;
+            string key=Design(i)+"/"+b.Logo.Id+"/"+b.Clearance+"/"+Scale(i).ToString("R");
             RectangleF rect;
             if(!fitted.TryGetValue(key,out rect)) {
-                rect=RearNative.Fit(localRear[Design(i)],b.Logo.Aspect,0,(double)b.Clearance);
+                rect=RearNative.Fit(RearContour(i),b.Logo.Aspect,0,(double)b.Clearance);
                 if(fitted.Count>=Math.Max(256,Count*2))fitted.Clear();
                 fitted[key]=rect;
             }
             return rect;
         }
-        internal decimal StepLogoSize(int i,decimal stepInches) {
-            var rect=BaseFit(i);
+        internal decimal StepLogoSize(int i,int direction) {
             decimal scale=Plan.Copies[i].LogoScale;
-            if(rect.IsEmpty)return scale;
-            decimal length=(decimal)Math.Max(rect.Width,rect.Height);
-            return Math.Max(.05m,Math.Min(3m,scale+stepInches/length));
+            return BaseFit(i).IsEmpty?scale:Math.Max(.05m,scale+.05m*direction);
         }
         internal RectangleF Fit(int i) {
             var rect=BaseFit(i);
@@ -374,7 +422,7 @@ namespace StickerSheet {
         }
         internal PointF[] Cuts(int i) {
             var b=Plan.Copies[i];
-            var pts=RearNative.Cuts(localRear[Design(i)],0,b.Rotation,b.CutOffset.X,b.CutOffset.Y,Overrun);
+            var pts=RearNative.Cuts(RearContour(i),0,b.Rotation,b.CutOffset.X,b.CutOffset.Y,Overrun);
             if(pts.Length!=4)throw new IOException("Two back cuts could not be placed. Reset the back cut position.");
             for(int j=0;j<pts.Length;j++)pts[j]=RearLocal(i,pts[j]);
             // Clip along the line, leaving room for all supported calibration offsets.
@@ -412,6 +460,14 @@ namespace StickerSheet {
             return lines.ToArray();
         }
         internal Bitmap ArtLayer(int dpi,bool exporting,CancellationToken token) {
+            // History retains compressed artwork. Only the current set needs
+            // decoded bitmaps, particularly when editing captions repeatedly.
+            if(logos.Count!=0) {
+                var used=new HashSet<BackLogo>(Plan.Copies.Select(c=>c.Logo));
+                foreach(var old in logos.Keys.Where(k=>!used.Contains(k)).ToArray()) {
+                    logos[old].Dispose();logos.Remove(old);
+                }
+            }
             var art=new Bitmap((int)Math.Round(W*dpi),(int)Math.Round(H*dpi),PixelFormat.Format32bppPArgb);
             try {
                 if(Plan.HasArt)using(var painter=new RearNative.Painter(art,dpi)) {
@@ -468,7 +524,7 @@ namespace StickerSheet {
                             }
                         }
                     }
-                    if(back?Plan.Dot:Job.draw_dot)g.FillPolygon(Brushes.Red,Dot);
+                    if(back?Plan.Dot:Job.draw_dot)g.FillPolygon(Brushes.Red,back?RearDot:Dot);
                     if(back?Plan.CutCount>0:Job.registration!="none")foreach(var m in Info.marks) {
                         if(m[4]==0)g.FillRectangle(Brushes.Black,(float)(m[0]/Mm),(float)(m[1]/Mm),
                             (float)((m[2]-m[0])/Mm),(float)((m[3]-m[1])/Mm));

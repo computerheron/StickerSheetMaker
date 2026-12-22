@@ -1,4 +1,4 @@
-STICKER SHEET MAKER  0.9.14  |  STICKER PRINT AND CUT  0.8.2
+STICKER SHEET MAKER  0.9.17  |  STICKER PRINT AND CUT  0.8.4
 BUILD AND IMPLEMENTATION
 
 Both programs are pre-release builds with independent version numbers.
@@ -12,7 +12,7 @@ with CameoUsb.cs. Sheet Maker reads the USB inventory only. Print and Cut
 owns the device connection for tool queries, registration and motion.
 
 Build.ps1 runs 64-bit Windows rustc (edition 2021, no extra crates)
-on Native.rs. Packing, Contour and Rear share engine\sticker_native.dll.
+on Native.rs. Packing, Contour, Edge and Rear share engine\sticker_native.dll.
 Use -RustCompiler to specify rustc.exe or -UseBundledPacking for a UI-only
 build with the existing DLL. The release uses x86_64-pc-windows-gnu.
 Build in a separate destination if another worker has the DLL loaded.
@@ -34,24 +34,57 @@ project export. It can fall back to the reference code per operation when
 a DLL is unavailable or a numerical tie requires the original decision.
 rust_contour.stats() reports calls by operation and peak thread count.
 
+ARTWORK IMPORT
+
+The desktop accepts still PNG, WebP and JPEG files, including .jpg and
+.jpeg. Edge Detection uses the Job.border field. Modes are none (the
+default), background, shadow and shadow_border. Job.aggression ranges
+from 0 to 100 and defaults to 50. Defaults.json stores EdgeDetection
+and EdgeAggression. The main picker sets both values for incoming
+files. EditEdges.cs updates the working design independently. The
+editor coalesces changes, rebuilds from the original file and maps
+existing strokes through crop_px (left, top, width, height in upright
+source pixels). Apply commits the mode and strength for all copies.
+
+studio3.clean_sticker applies EXIF orientation, then engine/rust_edge.py
+passes RGBA pixels to Source/Edge.rs for the three cleanup modes.
+The native pass considers disconnected regions and interior gaps. The
+worker trims transparent margins after detection. Contour processing
+uses the requested smoothing strength for exterior and interior paths.
+The preview cache includes the file identity, mode and aggression. The
+CLI also accepts auto, remove and keep for compatibility with older jobs.
+
 BACKS AND MANUAL SHEETS
 
 The worker returns a sheet_scene description with physical artwork
 dimensions, flattened contours, registration strokes and a thumbnail
 per design. Poses are clockwise in degrees around the artwork origin
-in millimetres. Manual poses are validated as supplied on export. A
+in millimetres. An optional fifth value scales one copy relative to
+the design. Scale applies before rotation and translation. The editor
+and exporter share the same local contours and artwork. SheetList.cs
+requests a single new pose against fixed obstacles using the existing
+packing engine. Manual poses are validated as supplied on export. A
 manual job disables filling so a saved pair uses the displayed layout.
 SheetScene converts to inches. The rear reflects positions, transforms
 the angle and draws with positive scale. RearNative fits the logo to
 the outer polygon, computes line intersections, checks gaps, samples the
 logo and clips repeated tiles in Rust. SheetScene draws red guides only
 on the preview, separately from its 300 dpi transparent logo layer.
+Clean editor views keep the same layout, selection and one preview per
+face. A changed design or layout invalidates the affected previews.
+The rear dot reflects across the same axis as the sticker positions.
+The Studio record stays print-only. Old files keep their saved dot.
+
+LogoText.cs keeps each original picture and caption and renders one
+transparent PNG per distinct pair. A 96 by 96 scan finds a candidate
+position for the group's aspect ratio. Exact contour checks refine its
+size and enforce edge clearance before manual adjustments.
 
 SheetScene.BaseFit caches the initial rectangle by design, logo and
 clearance at zero local rotation. The Default Edge Clearance setting
 controls the initial fit. Moving or turning artwork preserves
-its dimensions. The plus and minus buttons change LogoScale to adjust
-the longer side in inches, preserving the aspect ratio. LogoRotation,
+its dimensions. The plus and minus buttons change LogoScale by 0.05
+per click, preserving the aspect ratio. LogoRotation,
 TileAngle and the back cut Rotation are separate. Green logo frames
 and blue cut endpoints are editor overlays and stay out of saved files.
 
@@ -99,7 +132,7 @@ Use the top left of the physical 12 × 12 in mat for both sizes. Letter
 leaves extra space on the mat at the right and bottom.
 
 Auto uses the USBPRINT inventory at startup, on activation, after a
-device change and before an estimate or batch. It prefers a connected
+device change and before a batch. It prefers a connected
 CAMEO 5 Alpha over older devices. With no cutter it uses the Alpha's
 four L marks. Base CAMEO 3, 4 and 5 use the classic upper-left square
 and two L marks. Unsupported CAMEO 1 and 2 devices produce an error.
@@ -118,8 +151,8 @@ live       QuantityQueue.cs batches repeated clicks by design while the
            worker checks the layout. mixed_pack.pack_up_to adds copies of
            the selected design or searches for the best fill with Max.
            The worker sends positions, accepted counts and a lightweight
-           PNG, reusing cached shapes and artwork. Save sheet uses those
-           same positions. Print and Cut checks for free space first.
+           PNG with the geometry needed for rear previews and editing.
+           Save sheet and Print and Cut use the same positions and counts.
 
 layout     MixControls.cs stages new quantities in a private copy of the
            selection. mixed.generate caches design outlines and checks
@@ -134,7 +167,7 @@ layout     MixControls.cs stages new quantities in a private copy of the
 estimate   estimate.count samples a thumbnail, sketches joins and counts
            possible placements on the selected page. It skips curve
            fitting, smoothing, manual edits and file creation.
-           The desktop uses a cached verified count when available.
+           This worker request remains available to direct callers.
 
 sticker    quick.preview returns one PNG in memory. Its cache includes the
            source identity, geometry settings, sticker cut flags and edits.
@@ -152,16 +185,20 @@ redraw     quick.redraw returns validated contours after the requested
 
 sheet      Equal Fill requests hard=true and balance=true, so the worker
            compresses the current copies before balancing additions.
-           Preview sheet and Print and Cut request balance=true alone
-           to balance the final quantities. The
-           worker uses mixed_pack.pack_balanced for mixed and single jobs.
+           A new non-batch sheet has one explicit copy of each input,
+           even when there is only one file. Preview sheet and Print and
+           Cut keep these counts. Max, Equal Fill and single-design
+           Auto-fill are explicit commands. Folder and separate-sheet
+           batch jobs still fill each sheet automatically.
+           The worker uses mixed_pack.pack_balanced for balanced jobs.
            It fills from the least represented designs, compresses the
            layout and tries each design for the remaining space. A single
            design also gets the original nest and interlocked row search.
            A full result can satisfy an exact save. A saved partial project
-           cannot satisfy a request for a balanced sheet. Regular single
-           jobs still use studio3.sticker_sheet. Both paths use the same
-           exporter and validator.
+           cannot satisfy a request for a balanced sheet. A single design
+           without fixed counts, balancing or manual placements still
+           uses studio3.sticker_sheet. Both paths use the same exporter
+           and validator.
            sheet_view draws a guide from the stored geometry and adds
            simulated marks when enabled. The native project retains its
            selected registration record. The full sheet cache key includes
@@ -410,7 +447,7 @@ DIMENSIONS, CONTOURS AND EDITS
 
 On mixed sheets the editor's Working sticker dropdown loads the target
 before committing a switch. Yes checks and applies the outgoing design,
-including pending strokes and settings. No discards uncommitted edits.
+including brush strokes and pending settings. No discards uncommitted edits.
 Cancel or a validation failure leaves the current editor session intact.
 Each new working sticker starts with its own settings and undo history.
 
@@ -422,9 +459,11 @@ outer and gap represents 0.001 in. The defaults on the wire are 30, 25
 and 50 respectively. The size and join fields already use inches.
 
 Both the preview and full sheet use the same contour rules. Smoothness
-ranges from 0 to 100. The default 50 retains the original fit. Lower
-values tighten the fitting tolerance. Higher values smooth the sampled
-outline before fitting. refine.py replays edits in order and checks the
+ranges from 0 to 100 and defaults to 100. Explicitly saved values remain
+in effect. Lower values tighten the fitting tolerance. Higher values smooth the sampled
+outline before fitting. Smoothing uses twice the previous radius and
+displacement allowance, subject to spacing and geometry limits.
+refine.py replays edits in order and checks the
 resulting curves. Disabling a sticker color preserves the outline
 offsets. Disabling Cut perimeter omits the red perimeter path
 and retains the calibrated sheet bounds for placement. Disabling
@@ -449,7 +488,8 @@ curve. This keeps adjustments independent of node indices, screen pixels,
 sheet rotation and sticker size.
 
 Lock blue and Lock red protect individual curves during dragging.
-Both start unlocked. During a drag the editor checks
+Both start unlocked. Manual cuts can cross printed pixels. Automatic
+tracing still checks image coverage. During a drag the editor checks
 the proposed shape, broadens the affected region when needed and limits
 unsafe movement. On release the worker checks the full geometry. Each
 new drag pairs the move with a redraw operation marked guard=true. The
@@ -468,33 +508,40 @@ PAINT, REDRAW AND SMOOTH
 
 Include adds to the inner shape or fills an existing hole. Exclude
 removes material at the edge or creates an interior hole, even over
-printed pixels. Erase removes the parts of earlier Include and Exclude
-strokes under the brush. It reaches both pending and previously applied
-paint. The artwork stays unchanged. The outer cut follows the new shape.
+printed pixels. Both tools commit on mouse release. The printed image
+stays unchanged and the outer cut follows the new shape.
 A hole can have a red cut alone if it is too small for a safe blue
-offset. Keep the sticker connected and protect the joins.
+offset. Join width is a generation target. Edits can narrow a join as
+long as both ends stay on the sticker and the cut remains connected.
 
 Brush size is a diameter with a default of 0.200 in, a 0.010 in step
 and a usual minimum of 0.050 in. The diameter is capped at 20% of the
 current sticker width even for portrait artwork. This cap can reduce
-the default or minimum on narrow stickers. A saved stroke stores a mode
-('include', 'exclude' or 'erase'), a normalized radius r and a flat xy
-array of alternating x and y coordinates. The paint list preserves the
-order of the strokes so an eraser affects only earlier paint. Existing
-histories keep their original strokes. Undo and Redo work on individual
-pending strokes. Clear paint removes pending strokes.
+the default or minimum on narrow stickers. A saved stroke stores a mode,
+a normalized radius r and a flat xy array of alternating coordinates.
+Each Include or Exclude stroke becomes one paint entry. Old 'erase'
+commands in the paint list retain their original geometry behavior.
 
-Redraw applies pending paint and eraser marks and rebuilds the edited
-areas. Changed outline spacings apply across the sticker. Smooth uses
+Erase stores an 'erase_art' brush entry in the same undo history.
+EditView previews it immediately on a copy of the clean artwork.
+paint.erased applies it at source resolution in proofs, sheet previews
+and Studio projects. Keeping the bitmap dimensions and the original
+fitting image preserves existing cuts and placements after an erasure.
+
+Smooth commits a local refit on mouse release, respecting
+line locks. Its strength is saved with the stroke for edit replay.
+Redraw rebuilds the dragged areas. Changed outline spacings apply
+across the sticker. Smooth all uses
 the Smoothness value to refit the entire sticker, including interior
-holes, and also applies any pending paint, erasures and spacing. Both
+holes, and also applies any pending spacing. Both
 operations can affect curves locked for dragging. Apply or X returns
 the applied values to the main window. Cancel leaves the original
 settings and edits intact.
 
 EditStore in EditStore.cs saves a JSON array per image in Edits beside the
-executable. The filename is derived from the full input path, byte length
-and UTC modification time. Copy Edits when updating an installation. Keep
+executable. The key includes the full input path, byte length, UTC
+modification time and import mode. None uses the original key so legacy
+edits still load. Copy Edits when updating an installation. Keep
 local adjustment files out of distribution archives.
 
 COMMAND LINE
@@ -502,7 +549,7 @@ COMMAND LINE
 To create a project with the desktop defaults, choose a fresh filename
 and run this command from the application folder.
 
-    .\runtime\python.exe -B engine\studio3.py Examples\Log_off2.png New.studio3 --overall 2.5 --inner-in 0.030 --outer-in 0.025 --gap 0.050 --border remove
+    .\runtime\python.exe -B engine\studio3.py Examples\Log_off2.png New.studio3 --overall 2.5 --inner-in 0.030 --outer-in 0.025 --gap 0.050 --border none
 
 Use --paper letter --registration classic for a portrait Letter sheet
 with three marks. The CLI defaults to --paper 12x12 --registration 5a.
@@ -511,7 +558,7 @@ arguments and in generation JSON. Inspection reads the saved layout.
 The legacy --size option measures artwork before offsets. The desktop
 uses overall_in. Use --help for other CLI options.
 
-The desktop, PNG and WebP command line, and studio3.sticker_sheet all
+The desktop, CLI and studio3.sticker_sheet all
 use red inner and blue outer paths by default. For older workflows,
 use --legacy-blue-inner on the command line or pass red_kiss=False to
 studio3.sticker_sheet. The --red-kiss flag selects the current default.
